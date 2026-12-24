@@ -94,6 +94,19 @@ export default function App() {
     }
   }
 
+  async function openDemoPr(prId: string) {
+    try {
+      const rec = await apiFetch<ReviewRecord>('/api/v1/demo/analyze', {
+        method: 'POST',
+        body: JSON.stringify({ pr_id: prId }),
+      });
+      setActiveReview(rec);
+      setSection('prs');
+    } catch (e) {
+      showToast((e as Error).message);
+    }
+  }
+
   const currentLabel = NAV_ITEMS.find((i) => i.id === section)?.label || 'Overview';
 
   return (
@@ -231,11 +244,13 @@ export default function App() {
         <main className="p-5 max-w-[1400px] w-full mx-auto">
           {section === 'overview' && (
             <OverviewPage
+              demoMode={demoMode}
               onNavigate={setSection}
               onOpenScan={openScan}
+              onOpenDemoPr={openDemoPr}
               onStartDemo={() => {
                 setDemoMode(true);
-                setSection('prs');
+                showToast('Demo Mode enabled — displaying live bundled sample metrics');
               }}
             />
           )}

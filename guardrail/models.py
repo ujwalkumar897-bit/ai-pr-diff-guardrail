@@ -63,7 +63,8 @@ class FileDiff:
 
     old_path: str
     new_path: str
-    status: str = "modified"  # "added" | "modified" | "deleted" | "renamed"
+    status: str = "modified"  # "added" | "modified" | "deleted" | "renamed" | "binary"
+    is_binary: bool = False
     added_lines: list[DiffLine] = field(default_factory=list)
     removed_lines: list[DiffLine] = field(default_factory=list)
 
@@ -88,6 +89,8 @@ class Finding:
     confidence: float = 0.85
     cwe: str | None = None
     owasp: str | None = None
+    category: str = "security"
+    impact: str = ""
     explanation: str = ""
     remediation: str = ""
     validation_status: str = ValidationStatus.POTENTIAL.value
@@ -111,6 +114,8 @@ class Finding:
             "confidence": round(self.confidence, 3),
             "cwe": self.cwe,
             "owasp": self.owasp,
+            "category": self.category,
+            "impact": self.impact,
             "file": self.file,
             "line": self.line,
             "message": self.message,

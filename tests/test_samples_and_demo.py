@@ -80,6 +80,13 @@ class TestSamplesAndDemo(unittest.TestCase):
         real_analyses = self.client.get("/api/v1/analyses").json()["items"]
         self.assertEqual(len(real_analyses), 0)
 
+        # Verify live-computed demo stats endpoint
+        dstats = self.client.get("/api/v1/demo/stats").json()
+        self.assertTrue(dstats["is_demo"])
+        self.assertEqual(dstats["total_repositories"], 6)
+        self.assertEqual(dstats["pull_requests_reviewed"], 8)
+        self.assertEqual(dstats["blocked_pull_requests"], 6)
+
     def test_github_webhook_hmac_verification(self) -> None:
         secret = "dummy_webhook_secret_fixture"
         payload = json.dumps(

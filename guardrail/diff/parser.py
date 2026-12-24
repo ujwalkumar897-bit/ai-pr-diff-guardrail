@@ -1,4 +1,4 @@
-"""Unified Git diff parser extracting files, hunks, and line numbers."""
+"""Unified Git diff parser extracting files, hunks, renames, binary markers, and line numbers."""
 
 import re
 
@@ -24,6 +24,26 @@ def parse_unified_diff(diff_text: str) -> list[FileDiff]:
             files.append(current_file)
             in_hunk = False
             continue
+
+        if current_file is not None:
+            if raw_line.startswith("new file mode "):
+                current_file.status = "added"
+                continue
+            if raw_line.startswith("deleted file mode "):
+                current_file.status = "deleted"
+                continue
+            if raw_line.startswith("rename from "):
+                current_file.old_path = raw_line[12:].strip()
+                current_file.status = "renamed"
+                continue
+            if raw_line.startswith("rename to "):
+                current_file.new_path = raw_line[10:].strip()
+                current_file.status = "renamed"
+                continue
+            if raw_line.startswith("Binary files ") and raw_line.endswith(" differ"):
+                current_file.is_binary = True
+                current_file.status = "binary"
+                continue
 
         if raw_line.startswith("--- "):
             path = raw_line[4:].strip()

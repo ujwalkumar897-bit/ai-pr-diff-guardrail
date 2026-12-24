@@ -27,6 +27,8 @@ class ReviewOptions:
 
     title: str = "Untitled PR Diff"
     repo_name: str = "local/manual"
+    branch: str = "main"
+    tenant_id: str = "default"
     commit_sha: str = ""
     use_ai: bool = False
     use_ai_mock: bool = False
@@ -135,7 +137,12 @@ class ReviewService:
         result.risk = compute_risk(result.findings)
 
         # 8. Policy enforcement
-        decision = evaluate_policy(result, self.config.policy)
+        decision = evaluate_policy(
+            result,
+            self.config.policy,
+            repo_name=opts.repo_name,
+            branch=opts.branch,
+        )
 
         duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         result.telemetry = {
@@ -181,12 +188,14 @@ class ReviewService:
                 metadata=result.telemetry,
                 repo_name=opts.repo_name,
                 rejected_findings=rejected_dicts,
+                tenant_id=opts.tenant_id,
             )
             self.db.record_audit(
                 actor=opts.actor,
                 action="review_completed",
                 resource=f"analysis:{record_id}",
                 detail=f"repo={opts.repo_name} policy={decision.status} risk={result.risk}",
+                tenant_id=opts.tenant_id,
             )
 
         # 10. Structured reporting

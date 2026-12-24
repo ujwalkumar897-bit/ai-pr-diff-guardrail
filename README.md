@@ -61,6 +61,23 @@ python -m guardrail rules list
 python -m guardrail doctor
 ```
 
+## Measured Benchmark Results
+
+Evaluated deterministically via `python -m guardrail eval`:
+
+| Dataset | Cases | Precision | Recall | F1 | FPR |
+|---|---|---|---|---|---|
+| `evals/datasets/v1.json` | 8 | 100.00% | 100.00% | 100.00% | 0.00% |
+| `evals/datasets/v2_regression.json` | 4 | 100.00% | 100.00% | 100.00% | 0.00% |
+| `samples/datasets/security_regression.json` | 3 | 100.00% | 100.00% | 100.00% | 0.00% |
+| `samples/datasets/secure_code_examples.json` | 2 | 100.00% | 100.00% | 100.00% | 0.00% |
+| `samples/datasets/mixed_vulnerability_cases.json` | 3 | 100.00% | 100.00% | 100.00% | 0.00% |
+
+## Known Limitations & Roadmap
+
+- **Limitations**: Deterministic rules rely on regex/context heuristics and complement—rather than replace—full AST-based SAST and dependency SCA scanners. Default local persistence uses SQLite (PostgreSQL multi-node adapter planned).
+- **Roadmap**: PostgreSQL backend driver, AST/tree-sitter rule analyzers, and multi-LLM benchmark leaderboard.
+
 ## Documentation
 - [docs/architecture.md](docs/architecture.md)
 - [docs/api-reference.md](docs/api-reference.md)

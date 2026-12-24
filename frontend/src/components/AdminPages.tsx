@@ -536,6 +536,9 @@ export function SettingsPage({ onToast }: { onToast: (msg: string) => void }) {
   }
 
   async function revoke(id: number) {
+    if (!window.confirm('Revoke this API key? Any client using it will immediately lose access.')) {
+      return;
+    }
     await apiFetch(`/api/v1/auth/keys/${id}`, { method: 'DELETE' });
     qc.invalidateQueries({ queryKey: ['api-keys'] });
     onToast('API key revoked');

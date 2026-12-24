@@ -1,25 +1,49 @@
 import { useQuery } from '@tanstack/react-query';
+import { RefreshCw } from 'lucide-react';
+import { useState } from 'react';
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { apiFetch } from '../api';
 import { NavSection } from '../types';
 import { Card, EmptyState, KpiCard, StatusPill } from './ui';
 
 export function OverviewPage({
+  demoMode,
   onNavigate,
   onOpenScan,
+  onOpenDemoPr,
   onStartDemo,
 }: {
+  demoMode: boolean;
   onNavigate: (view: NavSection) => void;
   onOpenScan: (id: number) => void;
+  onOpenDemoPr: (prId: string) => void;
   onStartDemo: () => void;
 }) {
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['dashboard-stats'],
-    queryFn: () => apiFetch('/api/v1/dashboard/stats'),
+  const [days, setDays] = useState<string>('');
+
+  const { data, isLoading, isFetching, error, refetch } = useQuery({
+    queryKey: ['dashboard-stats', demoMode, days],
+    queryFn: () =>
+      demoMode
+        ? apiFetch('/api/v1/demo/stats')
+        : apiFetch(`/api/v1/dashboard/stats${days ? `?days=${days}` : ''}`),
   });
 
-  if (isLoading) return <div className="text-xs text-zinc-500 py-8">Loading operational metrics...</div>;
-  if (error) return <div className="text-xs text-rose-500 py-8">Failed to load stats: {(error as Error).message}</div>;
+  if (isLoading) {
+    return (
+      <div className="space-y-4 animate-pulse">
+        <div className="h-16 rounded-lg bg-zinc-200 dark:bg-zinc-900" />
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <div key={i} className="h-24 rounded-lg bg-zinc-200 dark:bg-zinc-900" />
+          ))}
+        </div>
+      </div>
+    );
+  }
+  if (error) {
+    return <div className="text-xs text-rose-500 py-8">Failed to load stats: {(error as Error).message}</div>;
+  }
 
   const sevData = Object.entries(data?.severity_distribution || {}).map(([name, count]) => ({
     name: name.toUpperCase(),
@@ -38,18 +62,48 @@ export function OverviewPage({
     <div className="space-y-4">
       <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-sm font-semibold">Guardrail Enterprise — AI PR Security &amp; Evaluation Gate</h2>
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold">Guardrail Enterprise — AI PR Security &amp; Evaluation Gate</h2>
+            {demoMode && <StatusPill value="DEMO" />}
+          </div>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Inspect diffs with deterministic CWE/OWASP rules + validated AI review, or launch the Interactive Demo Workspace.
+            {demoMode
+              ? 'Showing live-computed metrics from the 6 sample repositories & 8 sample PRs (isolated from customer DB).'
+              : data?.pull_requests_reviewed === 0
+              ? 'No customer PRs scanned yet. Run a PR analysis or enable Demo Mode to inspect the 6 bundled sample repositories.'
+              : 'Live operational telemetry from your persisted workspace.'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {!demoMode && (
+            <select
+              value={days}
+              onChange={(e) => setDays(e.target.value)}
+              className="px-2.5 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 text-xs"
+              aria-label="Date range filter"
+            >
+              <option value="">All Time</option>
+              <option value="1">Last 24h</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+            </select>
+          )}
           <button
-            onClick={onStartDemo}
-            className="px-3 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
+            onClick={() => refetch()}
+            className="px-2.5 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 text-xs flex items-center gap-1 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+            title="Refresh metrics"
           >
-            Launch Interactive Demo
+            <RefreshCw size={12} className={isFetching ? 'animate-spin' : ''} />
+            Refresh
           </button>
+          {!demoMode && (
+            <button
+              onClick={onStartDemo}
+              className="px-3 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
+            >
+              Launch Interactive Demo
+            </button>
+          )}
           <button
             onClick={() => onNavigate('prs')}
             className="px-3 py-1.5 rounded-md border border-zinc-300 dark:border-zinc-700 text-xs font-medium hover:bg-zinc-100 dark:hover:bg-zinc-800"
@@ -60,12 +114,12 @@ export function OverviewPage({
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        <KpiCard label="Repositories" value={data?.total_repositories ?? 0} />
+        <KpiCard label="Repositories" value={data?.total_repositories ?? 0} sub={demoMode ? 'Demo sample repos' : undefined} />
         <KpiCard label="PRs Reviewed" value={data?.pull_requests_reviewed ?? 0} />
         <KpiCard
           label="Findings"
           value={data?.total_findings ?? 0}
-          sub={`${data?.critical_findings ?? 0} critical`}
+          sub={`${data?.critical_findings ?? 0} crit · ${data?.high_findings ?? 0} high`}
         />
         <KpiCard label="Blocked PRs" value={data?.blocked_pull_requests ?? 0} />
         <KpiCard label="AI Success" value={`${Math.round((data?.ai_success_rate ?? 1) * 100)}%`} />
@@ -115,7 +169,7 @@ export function OverviewPage({
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card title="Repository Risk Ranking">
           {(data?.repositories || []).length === 0 ? (
-            <EmptyState message="No repositories scanned yet. Run a PR analysis or open Demo Mode." />
+            <EmptyState message="No repositories scanned yet. Run a PR analysis or enable Demo Mode." />
           ) : (
             <table className="w-full text-xs">
               <thead>
@@ -138,7 +192,7 @@ export function OverviewPage({
           )}
         </Card>
 
-        <Card title="Recent Pull Request Reviews">
+        <Card title={demoMode ? 'Sample Pull Request Reviews (Demo)' : 'Recent Pull Request Reviews'}>
           {(data?.recent_reviews || []).length === 0 ? (
             <EmptyState message="No pull request scans recorded yet." />
           ) : (
@@ -154,8 +208,8 @@ export function OverviewPage({
               <tbody>
                 {data.recent_reviews.map((r: any) => (
                   <tr
-                    key={r.id}
-                    onClick={() => onOpenScan(r.id)}
+                    key={r.pr_id || r.id}
+                    onClick={() => (demoMode && r.pr_id ? onOpenDemoPr(r.pr_id) : onOpenScan(r.id))}
                     className="border-b border-zinc-200/50 dark:border-zinc-800/50 cursor-pointer hover:bg-zinc-100 dark:hover:bg-zinc-800/60"
                   >
                     <td className="py-2">

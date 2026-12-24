@@ -44,26 +44,68 @@ def _active_exemptions(exemptions: list[PolicyExemption]) -> dict[str, PolicyExe
     return active
 
 
-def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecision:
+def _resolve_effective_policy(
+    policy: PolicyConfig, repo_name: str | None = None, branch: str | None = None
+) -> PolicyConfig:
+    """Apply optional repository-specific and branch-specific overrides."""
+    if not repo_name and not branch:
+        return policy
+    merged: dict[str, Any] = {}
+    if repo_name and repo_name in policy.repo_overrides:
+        merged.update(policy.repo_overrides[repo_name])
+    if branch and branch in policy.branch_overrides:
+        merged.update(policy.branch_overrides[branch])
+    if not merged:
+        return policy
+    return PolicyConfig(
+        policy_version=policy.policy_version,
+        max_critical=merged.get("max_critical", policy.max_critical),
+        max_high=merged.get("max_high", policy.max_high),
+        max_medium=merged.get("max_medium", policy.max_medium),
+        max_low=merged.get("max_low", policy.max_low),
+        fail_on_risk=merged.get("fail_on_risk", policy.fail_on_risk),
+        warn_on_risk=merged.get("warn_on_risk", policy.warn_on_risk),
+        min_confidence=merged.get("min_confidence", policy.min_confidence),
+        require_evidence=merged.get("require_evidence", policy.require_evidence),
+        fail_on_ai_error=merged.get("fail_on_ai_error", policy.fail_on_ai_error),
+        require_tests_for_security=policy.require_tests_for_security,
+        blocked_rules=merged.get("blocked_rules", policy.blocked_rules),
+        blocked_cwes=merged.get("blocked_cwes", policy.blocked_cwes),
+        blocked_owasp=merged.get("blocked_owasp", policy.blocked_owasp),
+        exemptions=policy.exemptions,
+        repo_overrides=policy.repo_overrides,
+        branch_overrides=policy.branch_overrides,
+    )
+
+
+def evaluate_policy(
+    result: AnalysisResult,
+    policy: PolicyConfig,
+    repo_name: str | None = None,
+    branch: str | None = None,
+) -> PolicyDecision:
     """Evaluate analysis results against configured enterprise policy thresholds."""
-    if result.ai_status == "failed" and policy.fail_on_ai_error:
+    eff_policy = _resolve_effective_policy(policy, repo_name=repo_name, branch=branch)
+
+    if result.ai_status == "failed" and eff_policy.fail_on_ai_error:
         return PolicyDecision(
             status="ERROR",
             exit_code=2,
-            policy_version=policy.policy_version,
+            policy_version=eff_policy.policy_version,
             reasons=[
                 f"AI review failed under fail-closed policy: {result.ai_error or 'unknown error'}"
             ],
         )
 
-    exempt_map = _active_exemptions(policy.exemptions)
+    exempt_map = _active_exemptions(eff_policy.exemptions)
     applied_exemptions: list[str] = []
     effective_findings = []
     for f in result.findings:
-        if f.rule in exempt_map:
+        # Critical production findings can never be silently suppressed by exemptions
+        if f.rule in exempt_map and f.severity != Severity.CRITICAL.value:
             applied_exemptions.append(f"{f.rule}: {exempt_map[f.rule].justification}")
             continue
-        if f.confidence < policy.min_confidence:
+        if f.confidence < eff_policy.min_confidence:
             continue
         effective_findings.append(f)
 
@@ -76,38 +118,40 @@ def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecis
 
     reasons: list[str] = []
     for f in effective_findings:
-        if f.rule in policy.blocked_rules:
+        if f.rule in eff_policy.blocked_rules:
             reasons.append(f"Blocked rule triggered: '{f.rule}'")
-        if f.cwe and f.cwe in policy.blocked_cwes:
+        if f.cwe and f.cwe in eff_policy.blocked_cwes:
             reasons.append(f"Blocked CWE triggered: '{f.cwe}'")
-        if f.owasp and any(f.owasp.startswith(o) for o in policy.blocked_owasp):
+        if f.owasp and any(f.owasp.startswith(o) for o in eff_policy.blocked_owasp):
             reasons.append(f"Blocked OWASP category triggered: '{f.owasp}'")
-        if policy.require_evidence and not (f.evidence or "").strip():
+        if eff_policy.require_evidence and not (f.evidence or "").strip():
             reasons.append(f"Finding '{f.rule}' missing required evidence")
 
-    if counts["critical"] > policy.max_critical:
+    if counts["critical"] > eff_policy.max_critical:
         reasons.append(
-            f"critical findings ({counts['critical']}) > max_critical ({policy.max_critical})"
+            f"critical findings ({counts['critical']}) > max_critical ({eff_policy.max_critical})"
         )
-    if counts["high"] > policy.max_high:
-        reasons.append(f"high findings ({counts['high']}) > max_high ({policy.max_high})")
-    if counts["medium"] > policy.max_medium:
-        reasons.append(f"medium findings ({counts['medium']}) > max_medium ({policy.max_medium})")
-    if counts["low"] > policy.max_low:
-        reasons.append(f"low findings ({counts['low']}) > max_low ({policy.max_low})")
+    if counts["high"] > eff_policy.max_high:
+        reasons.append(f"high findings ({counts['high']}) > max_high ({eff_policy.max_high})")
+    if counts["medium"] > eff_policy.max_medium:
+        reasons.append(
+            f"medium findings ({counts['medium']}) > max_medium ({eff_policy.max_medium})"
+        )
+    if counts["low"] > eff_policy.max_low:
+        reasons.append(f"low findings ({counts['low']}) > max_low ({eff_policy.max_low})")
 
-    if policy.fail_on_risk != "never" and effective_findings:
+    if eff_policy.fail_on_risk != "never" and effective_findings:
         max_sev = max(effective_findings, key=lambda f: _RISK_ORDER.get(f.severity, 0)).severity
-        if _RISK_ORDER.get(max_sev, 0) >= _RISK_ORDER.get(policy.fail_on_risk, 99):
+        if _RISK_ORDER.get(max_sev, 0) >= _RISK_ORDER.get(eff_policy.fail_on_risk, 99):
             reasons.append(
-                f"finding severity '{max_sev}' meets/exceeds fail_on_risk '{policy.fail_on_risk}'"
+                f"finding severity '{max_sev}' meets/exceeds fail_on_risk '{eff_policy.fail_on_risk}'"
             )
 
     if reasons:
         return PolicyDecision(
             status="BLOCK",
             exit_code=1,
-            policy_version=policy.policy_version,
+            policy_version=eff_policy.policy_version,
             reasons=reasons,
             exemptions_applied=applied_exemptions,
         )
@@ -119,14 +163,14 @@ def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecis
         return PolicyDecision(
             status="WARN",
             exit_code=0,
-            policy_version=policy.policy_version,
+            policy_version=eff_policy.policy_version,
             reasons=[f"Non-blocking advisory findings detected ({ctx_summary})."],
             exemptions_applied=applied_exemptions,
         )
     return PolicyDecision(
         status="PASS",
         exit_code=0,
-        policy_version=policy.policy_version,
+        policy_version=eff_policy.policy_version,
         reasons=["All quality checks passed."],
         exemptions_applied=applied_exemptions,
     )
