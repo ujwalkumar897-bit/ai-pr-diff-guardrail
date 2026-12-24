@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import time
 from collections import defaultdict, deque
@@ -24,7 +25,7 @@ from guardrail.ai.provider import MockLLMProvider, ProviderConfig
 from guardrail.db.database import Database
 from guardrail.evaluation.dataset import load_dataset
 from guardrail.evaluation.runner import run_evaluation
-from guardrail.github.client import GitHubClient, review_pull_request
+from guardrail.github.client import GitHubAPIError, GitHubClient, review_pull_request
 from guardrail.models import AnalysisResult, Finding
 from guardrail.observability.telemetry import get_logger, metrics
 from guardrail.policies.policy import evaluate_policy
@@ -41,6 +42,8 @@ _ALLOWED_DATASETS_DIRS = [
 ]
 _VALID_ROLES = {"admin", "reviewer", "viewer"}
 _VALID_TRIAGE = {"open", "acknowledged", "resolved", "false_positive"}
+_VALID_EVAL_MODES = {"deterministic", "ai"}
+_TENANT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
 _MAX_DIFF_BYTES = 512_000
 logger = get_logger("guardrail.api")
 
@@ -99,24 +102,35 @@ class GitHubReviewRequest(BaseModel):
 class APIKeyCreateRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=80)
     role: str = Field(default="reviewer", pattern="^(admin|reviewer|viewer)$")
-    tenant_id: str | None = Field(default=None, max_length=64)
+    tenant_id: str | None = Field(default=None, max_length=63, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$")
 
 
 class DemoAnalyzeRequest(BaseModel):
     pr_id: str | None = Field(default=None, max_length=120)
     diff: str | None = Field(default=None, max_length=_MAX_DIFF_BYTES)
     title: str = Field(default="Demo PR", max_length=200)
+    repo_name: str = Field(default="acme/demo-repo", max_length=150)
     use_ai_mock: bool = False
 
 
 class _SlidingWindowLimiter:
-    def __init__(self, max_requests: int = 120, window_seconds: int = 60) -> None:
+    def __init__(
+        self, max_requests: int = 120, window_seconds: int = 60, max_buckets: int = 2048
+    ) -> None:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
+        self.max_buckets = max_buckets
         self._hits: dict[str, deque[float]] = defaultdict(deque)
 
     def allow(self, key: str) -> bool:
         now = time.monotonic()
+        if key not in self._hits and len(self._hits) >= self.max_buckets:
+            stale = [k for k, q in self._hits.items() if not q or now - q[-1] > self.window_seconds]
+            for k in stale:
+                del self._hits[k]
+            if len(self._hits) >= self.max_buckets:
+                oldest = next(iter(self._hits))
+                del self._hits[oldest]
         q = self._hits[key]
         while q and now - q[0] > self.window_seconds:
             q.popleft()
@@ -196,7 +210,7 @@ def _load_policy_config(
 
 
 def create_app(
-    db_path: str = "guardrail.db",
+    db_path: str | None = None,
     rate_limit_rpm: int = 120,
     heavy_rate_limit_rpm: int = 30,
     api_keys: dict[str, str] | dict[str, tuple[str, str]] | None = None,
@@ -208,7 +222,8 @@ def create_app(
         docs_url="/api/docs",
         openapi_url="/api/openapi.json",
     )
-    db = Database(db_path=db_path)
+    resolved_db = db_path or os.environ.get("GUARDRAIL_DB_PATH") or "guardrail.db"
+    db = Database(db_path=resolved_db)
     read_limiter = _SlidingWindowLimiter(max_requests=rate_limit_rpm, window_seconds=60)
     heavy_limiter = _SlidingWindowLimiter(max_requests=heavy_rate_limit_rpm, window_seconds=60)
 
@@ -249,7 +264,8 @@ def create_app(
         if path.startswith("/api/"):
             client_ip = request.client.host if request.client else "unknown"
             is_heavy = request.method in ("POST", "PUT", "PATCH") and any(
-                seg in path for seg in ("/analyze", "/evaluate", "/github/review")
+                seg in path
+                for seg in ("/analyze", "/evaluate", "/github/review", "/demo/analyze", "/auth/keys")
             )
             limiter = heavy_limiter if is_heavy else read_limiter
             if not limiter.allow(f"{client_ip}:{'heavy' if is_heavy else 'read'}"):
@@ -272,6 +288,10 @@ def create_app(
         ) -> AuthContext:
             all_keys = dict(env_hashed_keys)
             all_keys.update(db.get_active_api_key_records())
+            if x_tenant_id is not None:
+                clean_tid = x_tenant_id.strip()
+                if clean_tid and not _TENANT_ID_RE.match(clean_tid):
+                    raise HTTPException(status_code=400, detail="Invalid X-Tenant-ID header format")
             if not all_keys:
                 if is_dev:
                     return AuthContext(role="admin", tenant_id=(x_tenant_id or "default").strip() or "default")
@@ -570,10 +590,15 @@ def create_app(
         mode: str = "deterministic",
         auth: AuthContext = auth_writer,
     ) -> dict[str, Any]:
+        clean_mode = mode.strip().lower()
+        if clean_mode not in _VALID_EVAL_MODES:
+            raise HTTPException(
+                status_code=400, detail="Evaluation mode must be 'deterministic' or 'ai'"
+            )
         resolved = _resolve_dataset_path(dataset_path)
         dataset = load_dataset(str(resolved))
-        provider = MockLLMProvider() if mode == "ai" else None
-        report = run_evaluation(dataset, mode=mode, provider=provider)
+        provider = MockLLMProvider() if clean_mode == "ai" else None
+        report = run_evaluation(dataset, mode=clean_mode, provider=provider)
         report_dict = report.to_dict()
         eval_id = db.save_evaluation(report_dict, tenant_id=auth.tenant_id)
         report_dict["id"] = eval_id
@@ -581,7 +606,7 @@ def create_app(
             actor=auth.role,
             action="evaluate",
             resource=f"eval:{eval_id}",
-            detail=f"dataset={resolved.name} mode={mode}",
+            detail=f"dataset={resolved.name} mode={clean_mode}",
             tenant_id=auth.tenant_id,
         )
         return report_dict
@@ -711,29 +736,34 @@ def create_app(
             return {"repo": repo, "items": pulls}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"GitHub API error: {exc}") from exc
+        except GitHubAPIError as exc:
+            logger.warning("GitHub API failure listing pulls", extra={"extra_data": {"repo": repo}})
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.post("/api/v1/github/review")
     def github_review(
         req: GitHubReviewRequest,
         auth: AuthContext = auth_writer,
     ) -> dict[str, Any]:
+        pol_cfg = _load_policy_config(db, tenant_id=auth.tenant_id)
         try:
             return review_pull_request(
                 repo=req.repo,
                 pr_number=req.pr_number,
                 client=GitHubClient(),
+                config=GuardrailConfig(policy=pol_cfg),
                 db=db,
                 use_ai=req.use_ai,
                 use_ai_mock=req.use_ai_mock,
                 publish=req.publish,
                 publish_inline=req.publish_inline,
+                tenant_id=auth.tenant_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"GitHub API error: {exc}") from exc
+        except GitHubAPIError as exc:
+            logger.warning("GitHub API failure reviewing PR", extra={"extra_data": {"repo": req.repo}})
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     # --- Interactive Demo Mode (Isolated from Customer DB) ---
     @app.get("/api/v1/demo/workspace")
@@ -867,7 +897,7 @@ def create_app(
     ) -> dict[str, Any]:
         diff_text = req.diff or ""
         title = req.title
-        repo_name = "acme/demo-repo"
+        repo_name = req.repo_name or "acme/demo-repo"
         if req.pr_id:
             pr_path = (_SAMPLES_DIR / "pull_requests" / req.pr_id).resolve()
             try:
@@ -915,7 +945,14 @@ def create_app(
         x_hub_signature_256: str | None = Header(default=None),
     ) -> dict[str, Any]:
         body = await request.body()
+        if len(body) > _MAX_DIFF_BYTES:
+            raise HTTPException(status_code=413, detail="Webhook payload too large")
         secret = os.environ.get("GITHUB_WEBHOOK_SECRET", "").strip()
+        if not secret and not is_dev:
+            raise HTTPException(
+                status_code=503,
+                detail="GITHUB_WEBHOOK_SECRET must be configured in non-development mode",
+            )
         if secret:
             if not x_hub_signature_256 or not x_hub_signature_256.startswith("sha256="):
                 raise HTTPException(status_code=401, detail="Missing webhook signature")
@@ -925,13 +962,20 @@ def create_app(
             if not hmac.compare_digest(expected, x_hub_signature_256):
                 raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
-        payload = json.loads(body.decode("utf-8") or "{}")
+        try:
+            payload = json.loads(body.decode("utf-8") or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON webhook payload") from exc
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="Webhook JSON body must be an object")
+
         if x_github_event == "ping":
             return {"status": "pong"}
         if x_github_event == "pull_request":
-            action = str(payload.get("action", ""))
+            action = str(payload.get("action", ""))[:40]
             pr_num = payload.get("number")
-            repo = str(payload.get("repository", {}).get("full_name", ""))
+            repo_obj = payload.get("repository")
+            repo = str(repo_obj.get("full_name", ""))[:150] if isinstance(repo_obj, dict) else ""
             db.record_audit(
                 actor="github-webhook",
                 action="webhook_received",

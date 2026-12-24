@@ -85,6 +85,7 @@ export function EvalCenterPage({ onToast }: { onToast: (msg: string) => void }) 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
               <div>
                 <h4 className="text-xs font-semibold mb-2">Per-Category Metrics</h4>
+                <div className="overflow-auto">
                 <table className="w-full text-xs">
                   <thead>
                     <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
@@ -107,6 +108,7 @@ export function EvalCenterPage({ onToast }: { onToast: (msg: string) => void }) 
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
 
               <div>
@@ -141,7 +143,7 @@ export function EvalCenterPage({ onToast }: { onToast: (msg: string) => void }) 
 }
 
 export function BenchmarkLabPage() {
-  const { data, isLoading } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['eval-history'],
     queryFn: () => apiFetch('/api/v1/evaluations?limit=20'),
   });
@@ -179,9 +181,12 @@ export function BenchmarkLabPage() {
       <Card title="Historical Evaluation Runs">
         {isLoading ? (
           <EmptyState message="Loading benchmark history..." />
+        ) : error ? (
+          <div className="text-xs text-rose-500 py-6">Failed to load benchmarks: {(error as Error).message}</div>
         ) : items.length === 0 ? (
           <EmptyState message="No evaluations persisted yet." />
         ) : (
+          <div className="overflow-auto">
           <table className="w-full text-xs">
             <thead>
               <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
@@ -210,6 +215,7 @@ export function BenchmarkLabPage() {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </Card>
     </div>

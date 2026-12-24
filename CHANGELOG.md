@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 — Production Readiness Audit & Security Hardening
+- **Multi-Tenant Isolation & Migration v6 (`guardrail/db/database.py`)**: Migrated `repositories`, `findings` (composite `(tenant_id, id)` primary key), and `policies` to tenant-scoped unique constraints; fixed `github_review` -> `review_pull_request` to forward `tenant_id` consistently across analyses, findings, repositories, and audit logs.
+- **Security Hardening (`guardrail/api/app.py`, `guardrail/ai/provider.py`, `guardrail/github/client.py`)**: Validated `X-Tenant-ID` format, enforced configured `GITHUB_WEBHOOK_SECRET` in non-dev mode, bounded rate-limiter memory and extended heavy rate limits to `/demo/analyze` and `/auth/keys`, validated HTTP(S) schemes on external GitHub/LLM base URLs, validated `mode` on `/api/v1/evaluate`, and handled malformed webhook JSON cleanly with HTTP 400.
+- **Persistence Configuration (`docker-compose.yml`, `guardrail/cli/main.py`)**: Wired `GUARDRAIL_DB_PATH` across API startup, CLI `history`/`doctor`, and Docker Compose `/app/data` volume.
+- **Frontend Audit (`frontend/src/`)**: Wired Demo Mode cleanly in `FindingsPage` (read-only sample findings) and `AIReviewsPage`, added loading/error states, CWE/file diff filters, responsive table scrolling, blob URL cleanup, `try/catch` around clipboard and API key revocation, and `/` search shortcut.
+- **Documentation Accuracy**: Updated DB schema references (v1–v6), deterministic rule counts, benchmark caveats, and `v1.0.1` version metadata.
+
 ## 1.0.0 — Enterprise Release
 - **React + TypeScript + Vite SaaS Frontend (`frontend/`)**: Complete enterprise UI built with React 18, TypeScript, Tailwind CSS, Recharts, TanStack Query, and Lucide Icons across 12 functional pages (Overview, Repositories, Pull Requests with Unified/Split Diff Viewer, AI Code Reviews, Security Findings Explorer, Evaluation Center, Benchmark Lab, Policy Management + Live Preview, Audit Logs, Integrations, Documentation, and Settings) with Dark/Light themes.
 - **6 Realistic Sample Projects & Interactive Demo Mode (`samples/`)**: Added 6 sample repositories (Secure Python API, Vulnerable Python API, Node.js E-commerce API, Secure Auth Service, Vulnerable Auth Service, Payment Processing Service), 8 pull requests, 6 `.diff` files, 3 evaluation datasets, verified expected results, and isolated `/api/v1/demo/*` endpoints.

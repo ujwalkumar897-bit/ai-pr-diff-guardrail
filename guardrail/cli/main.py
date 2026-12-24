@@ -71,7 +71,7 @@ def _build_parser() -> argparse.ArgumentParser:
     # history
     hist_p = subparsers.add_parser("history", help="List recent persisted PR analyses")
     hist_p.add_argument("--limit", type=int, default=15)
-    hist_p.add_argument("--db", default="guardrail.db")
+    hist_p.add_argument("--db", default=os.environ.get("GUARDRAIL_DB_PATH", "guardrail.db"))
     hist_p.add_argument("--format", choices=["text", "json"], default="text")
 
     # rules
@@ -155,10 +155,12 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "doctor":
         prov = ProviderConfig.from_env()
-        db = Database("guardrail.db")
+        db_path = os.environ.get("GUARDRAIL_DB_PATH", "guardrail.db")
+        db = Database(db_path)
         doctor_report = {
             "guardrail_version": __version__,
             "python": sys.version.split()[0],
+            "db_path": db_path,
             "db_schema_version": db.get_schema_version(),
             "llm_model": prov.model,
             "llm_api_key_set": bool(prov.api_key),

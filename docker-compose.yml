@@ -9,6 +9,7 @@ services:
       - guardrail_data:/app/data
     environment:
       - GUARDRAIL_LOG_FORMAT=json
+      - GUARDRAIL_DB_PATH=/app/data/guardrail.db
     restart: unless-stopped
 
 volumes:

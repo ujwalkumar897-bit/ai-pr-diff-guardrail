@@ -1,4 +1,4 @@
-# AI-First PR Diff Guardrail (`v1.0.0`)
+# AI-First PR Diff Guardrail (`v1.0.1`)
 
 **An Enterprise-Grade Applied AI Developer Security, Code Review & Evaluation Platform**
 
@@ -17,7 +17,7 @@ flowchart LR
     AI --> Validator[FindingValidator: File, Line, Evidence, Dedup]
     Rules --> Policy[PolicyEngine: PASS / WARN / BLOCK / ERROR]
     Validator --> Policy
-    Policy --> DB[(SQLite Migrations v1-v4)]
+    Policy --> DB[(SQLite Migrations v1-v6)]
     Policy --> UI[React + TypeScript + Tailwind + Recharts UI]
 ```
 
@@ -29,7 +29,7 @@ flowchart LR
 - **6 Realistic Sample Projects & 8 Sample PRs**: Immediate hands-on demonstration under `samples/` with verified expected outputs.
 
 ## Technology Stack
-- **Backend**: Python 3.10+, FastAPI, Pydantic v2, SQLite (schema migrations v1–v4), Uvicorn
+- **Backend**: Python 3.10+, FastAPI, Pydantic v2, SQLite (schema migrations v1–v6, tenant-isolated), Uvicorn
 - **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Recharts, TanStack Query, Lucide Icons
 - **DevOps**: Multi-stage Docker, Docker Compose, GitHub Actions (Ruff, Mypy, Pytest, Vite build, Evals, Docker build)
 
@@ -63,7 +63,7 @@ python -m guardrail doctor
 
 ## Measured Benchmark Results
 
-Evaluated deterministically via `python -m guardrail eval`:
+Evaluated deterministically via `python -m guardrail eval` against our curated synthetic & regression datasets (3–8 cases per suite; does not imply 100% recall on unseen real-world repositories):
 
 | Dataset | Cases | Precision | Recall | F1 | FPR |
 |---|---|---|---|---|---|

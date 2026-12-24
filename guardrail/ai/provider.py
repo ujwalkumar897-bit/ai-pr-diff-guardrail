@@ -7,6 +7,7 @@ import os
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -28,13 +29,20 @@ class ProviderConfig:
 
     @classmethod
     def from_env(cls) -> ProviderConfig:
+        def _int_env(name: str, default: int, minimum: int = 0) -> int:
+            raw = os.environ.get(name, str(default)).strip()
+            try:
+                return max(int(raw), minimum)
+            except ValueError:
+                return default
+
         return cls(
             model=os.environ.get("GUARDRAIL_LLM_MODEL", "gpt-4o-mini"),
             base_url=os.environ.get("GUARDRAIL_LLM_BASE_URL", "https://api.openai.com/v1"),
             api_key=os.environ.get("GUARDRAIL_LLM_API_KEY") or os.environ.get("OPENAI_API_KEY"),
-            timeout_seconds=int(os.environ.get("GUARDRAIL_LLM_TIMEOUT", "30")),
-            max_retries=int(os.environ.get("GUARDRAIL_LLM_MAX_RETRIES", "2")),
-            rate_limit_rpm=int(os.environ.get("GUARDRAIL_LLM_RPM", "60")),
+            timeout_seconds=_int_env("GUARDRAIL_LLM_TIMEOUT", 30, minimum=1),
+            max_retries=_int_env("GUARDRAIL_LLM_MAX_RETRIES", 2, minimum=0),
+            rate_limit_rpm=_int_env("GUARDRAIL_LLM_RPM", 60, minimum=1),
         )
 
 
@@ -139,6 +147,12 @@ class OpenAICompatibleProvider(LLMProvider):
         if not self.config.api_key:
             raise ProviderError(
                 "Missing API key: set GUARDRAIL_LLM_API_KEY or OPENAI_API_KEY",
+                retryable=False,
+            )
+        parsed = urllib.parse.urlparse(self.config.base_url.strip())
+        if parsed.scheme not in ("https", "http") or not parsed.netloc:
+            raise ProviderError(
+                f"Invalid LLM base_url '{self.config.base_url}': must use http or https",
                 retryable=False,
             )
 
