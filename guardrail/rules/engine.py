@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fnmatch
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -11,6 +12,7 @@ from pathlib import Path
 from guardrail.diff.parser import parse_unified_diff
 from guardrail.models import (
     AnalysisResult,
+    DetectionContext,
     DetectionSource,
     FileDiff,
     Finding,
@@ -57,8 +59,9 @@ BUILTIN_RULES: list[RuleDefinition] = [
     RuleDefinition(
         rule_id="possible-secret",
         pattern=re.compile(
-            r"(?i)(api[_-]?key|secret[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?key|aws_secret_access_key)"
-            r"\s*[:=]\s*['\"][^'\"]{6,}['\"]"
+            r"(?i)(?:api[_-]?key|secret[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?key|aws[_-]?(?:secret_)?(?:access_)?key)"
+            r"['\"]?\s*[:=]\s*['\"][^'\"]{6,}['\"]"
+            r"|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|-----BEGIN (?:RSA|EC|OPENSSH) PRIVATE KEY-----"
         ),
         severity=Severity.HIGH.value,
         message="Possible hardcoded credential or secret in diff",
@@ -214,10 +217,28 @@ BUILTIN_RULES: list[RuleDefinition] = [
 ]
 
 _AUTH_PATH_RE = re.compile(r"(?i)(auth|permission|rbac|acl|security|login|session)")
-_TEST_PATH_RE = re.compile(r"(?i)(test_|_test\.|\.test\.|\.spec\.|tests/|evals/)")
-_SYNTHETIC_FIXTURE_RE = re.compile(
-    r"(?i)(^\s*['\"]\+|dummy|example|placeholder|synthetic|fixture|sk_live_secret|sk_test_)"
+_TEST_PATH_RE = re.compile(r"(?i)(test_|_test\.|\.test\.|\.spec\.|tests/)")
+_EVAL_DATASET_PATH_RE = re.compile(r"^evals/datasets/[A-Za-z0-9_.-]+\.json$")
+_DOC_PATH_RE = re.compile(r"(?i)(\.md$|^docs/)")
+_SYNTHETIC_SECRET_RE = re.compile(
+    r"(?i)(^\s*['\"]\+|dummy|example|placeholder|synthetic|fixture|sk_live_secret|sk_test_|12345|987654|999)"
 )
+_REAL_CREDENTIAL_PREFIX_RE = re.compile(
+    r"(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----)"
+)
+_CODE_COMMENT_ONLY_RE = re.compile(r"^\s*(#|//|/\*|\*)")
+_EXECUTION_RULES = {
+    "dangerous-exec",
+    "sql-injection-risk",
+    "command-injection-risk",
+    "path-traversal-risk",
+    "unsafe-deserialization",
+    "tls-verification-disabled",
+    "insecure-crypto",
+    "weak-auth-check",
+    "sensitive-info-exposure",
+    "insecure-dependency-or-config",
+}
 
 
 def _detect_language(file_path: str) -> str:
@@ -239,25 +260,65 @@ def _is_suppression_active(sup: SuppressionRule, rule_id: str, file_path: str) -
     return True
 
 
-def _is_synthetic_test_fixture(file_path: str, line_content: str, rule_id: str) -> bool:
-    """Return True when a match is an intentional test payload rather than production code."""
-    if not _TEST_PATH_RE.search(file_path):
+def _validate_eval_dataset_provenance(file_path: str, file_diff: FileDiff) -> bool:
+    """Verify file is a valid EvalDataset JSON containing ground-truth benchmark cases."""
+    if not _EVAL_DATASET_PATH_RE.match(file_path.replace("\\", "/")):
         return False
+    disk_path = Path(file_path)
+    if disk_path.exists():
+        try:
+            data = json.loads(disk_path.read_text(encoding="utf-8"))
+            cases = data.get("cases")
+            return (
+                isinstance(data, dict)
+                and isinstance(data.get("version"), str)
+                and isinstance(cases, list)
+                and all(
+                    isinstance(c, dict) and "id" in c and "diff" in c and "expected_findings" in c
+                    for c in cases
+                )
+            )
+        except (OSError, ValueError):
+            return False
+    joined = "\n".join(ln.content for ln in file_diff.added_lines)
+    return '"cases"' in joined and '"expected_findings"' in joined
+
+
+def _classify_detection_context(
+    file_path: str,
+    line_content: str,
+    rule_id: str,
+    is_valid_eval_dataset: bool,
+) -> str:
+    """Distinguish production code from synthetic test fixtures, eval datasets, and docs."""
     stripped = line_content.strip()
-    # Inside tests/, diff-string payloads are synthetic fixtures
-    if stripped.startswith(('"+', "'+")):
-        return True
-    if rule_id == "possible-secret":
-        return bool(_SYNTHETIC_FIXTURE_RE.search(stripped))
-    # Other non-secret rules inside unit tests (e.g., testing eval/pickle parsers)
-    return rule_id in {
-        "dangerous-exec",
-        "sql-injection-risk",
-        "command-injection-risk",
-        "path-traversal-risk",
-        "unsafe-deserialization",
-        "tls-verification-disabled",
-    }
+    # Real credential signatures are always treated as production secrets regardless of file
+    if _REAL_CREDENTIAL_PREFIX_RE.search(stripped):
+        return DetectionContext.PRODUCTION_CODE.value
+
+    if is_valid_eval_dataset:
+        if rule_id == "possible-secret" and not _SYNTHETIC_SECRET_RE.search(stripped):
+            return DetectionContext.PRODUCTION_CODE.value
+        return DetectionContext.EVAL_DATASET.value
+
+    if _DOC_PATH_RE.search(file_path):
+        if rule_id == "possible-secret" and not _SYNTHETIC_SECRET_RE.search(stripped):
+            return DetectionContext.PRODUCTION_CODE.value
+        return DetectionContext.DOCUMENTATION.value
+
+    if _TEST_PATH_RE.search(file_path):
+        if stripped.startswith(('"+', "'+", 'f"+', "f'+")) or '"diff"' in stripped:
+            return DetectionContext.TEST_FIXTURE.value
+        if rule_id == "possible-secret":
+            return (
+                DetectionContext.TEST_FIXTURE.value
+                if _SYNTHETIC_SECRET_RE.search(stripped)
+                else DetectionContext.PRODUCTION_CODE.value
+            )
+        if rule_id in _EXECUTION_RULES:
+            return DetectionContext.TEST_FIXTURE.value
+
+    return DetectionContext.PRODUCTION_CODE.value
 
 
 class RuleEngine:
@@ -326,12 +387,16 @@ class RuleEngine:
             total_added += len(fd.added_lines)
             total_removed += len(fd.removed_lines)
             lang = _detect_language(fd.path)
+            is_valid_eval = _validate_eval_dataset_provenance(fd.path, fd)
 
             for line in fd.added_lines:
+                is_comment = bool(_CODE_COMMENT_ONLY_RE.match(line.content))
                 for rule in self._rules:
                     if rule.rule_id in self.config.disabled_rules:
                         continue
                     if rule.languages and lang not in rule.languages:
+                        continue
+                    if is_comment and rule.rule_id in _EXECUTION_RULES:
                         continue
                     if not rule.pattern.search(line.content):
                         continue
@@ -341,25 +406,37 @@ class RuleEngine:
                         continue
                     seen_keys.add(dedup_key)
 
-                    is_fixture = _is_synthetic_test_fixture(
-                        fd.path, line.content, rule.rule_id
+                    ctx = _classify_detection_context(
+                        fd.path, line.content, rule.rule_id, is_valid_eval
                     )
+                    is_non_prod = ctx != DetectionContext.PRODUCTION_CODE.value
                     eff_sev = (
                         Severity.LOW.value
-                        if is_fixture
+                        if is_non_prod
                         else self._effective_severity(rule.rule_id, rule.severity)
                     )
-                    explanation = (
-                        f"{rule.message} detected inside test fixture `{fd.path}` at line "
-                        f"{line.line_number} (downgraded to advisory low severity)."
-                        if is_fixture
-                        else f"{rule.message} detected in `{fd.path}` at line {line.line_number}."
-                    )
+                    if ctx == DetectionContext.EVAL_DATASET.value:
+                        explanation = (
+                            f"{rule.message} found inside validated evaluation dataset "
+                            f"`{fd.path}` at line {line.line_number} (advisory dataset fixture)."
+                        )
+                    elif ctx == DetectionContext.TEST_FIXTURE.value:
+                        explanation = (
+                            f"{rule.message} detected inside test fixture `{fd.path}` at line "
+                            f"{line.line_number} (advisory test context)."
+                        )
+                    elif ctx == DetectionContext.DOCUMENTATION.value:
+                        explanation = (
+                            f"{rule.message} found inside documentation `{fd.path}` at line "
+                            f"{line.line_number} (advisory doc example)."
+                        )
+                    else:
+                        explanation = f"{rule.message} detected in `{fd.path}` at line {line.line_number}."
 
                     finding = Finding(
                         rule=rule.rule_id,
                         severity=eff_sev,
-                        confidence=0.45 if is_fixture else rule.confidence,
+                        confidence=0.45 if is_non_prod else rule.confidence,
                         cwe=rule.cwe,
                         owasp=rule.owasp,
                         message=rule.message,
@@ -368,10 +445,11 @@ class RuleEngine:
                         file=fd.path,
                         line=line.line_number,
                         source=DetectionSource.DETERMINISTIC.value,
+                        detection_context=ctx,
                         evidence=line.content.strip()[:200],
                         validation_status=(
                             ValidationStatus.POTENTIAL.value
-                            if is_fixture
+                            if is_non_prod
                             else rule.validation_status
                         ),
                     )
@@ -388,6 +466,7 @@ class RuleEngine:
                 "security-change-without-test-hint" not in self.config.disabled_rules
                 and _AUTH_PATH_RE.search(fd.path)
                 and not _TEST_PATH_RE.search(fd.path)
+                and not _EVAL_DATASET_PATH_RE.match(fd.path.replace("\\", "/"))
                 and fd.added_lines
                 and not has_test_changes
             ):
@@ -405,6 +484,7 @@ class RuleEngine:
                     file=fd.path,
                     line=fd.added_lines[0].line_number,
                     source=DetectionSource.DETERMINISTIC.value,
+                    detection_context=DetectionContext.PRODUCTION_CODE.value,
                     evidence=fd.path,
                     validation_status=ValidationStatus.POTENTIAL.value,
                 )

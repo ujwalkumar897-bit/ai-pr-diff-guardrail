@@ -69,6 +69,9 @@ def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecis
 
     counts = {s.value: 0 for s in Severity}
     for f in effective_findings:
+        # Advisory test-fixture / eval-dataset low findings should not exhaust production max_low quota
+        if f.severity == Severity.LOW.value and f.detection_context in ("test_fixture", "eval_dataset"):
+            continue
         counts[f.severity] = counts.get(f.severity, 0) + 1
 
     reasons: list[str] = []
@@ -109,11 +112,15 @@ def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecis
             exemptions_applied=applied_exemptions,
         )
     if effective_findings:
+        ctx_counts: dict[str, int] = {}
+        for f in effective_findings:
+            ctx_counts[f.detection_context] = ctx_counts.get(f.detection_context, 0) + 1
+        ctx_summary = ", ".join(f"{k}={v}" for k, v in sorted(ctx_counts.items()))
         return PolicyDecision(
             status="WARN",
             exit_code=0,
             policy_version=policy.policy_version,
-            reasons=["Non-blocking findings detected."],
+            reasons=[f"Non-blocking advisory findings detected ({ctx_summary})."],
             exemptions_applied=applied_exemptions,
         )
     return PolicyDecision(

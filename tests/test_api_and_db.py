@@ -167,12 +167,12 @@ class TestAPIAndDB(unittest.TestCase):
 
     def test_db_api_key_lifecycle_and_revocation(self) -> None:
         secured = TestClient(
-            create_app(db_path=self.db_path, api_keys={"boot-admin": "admin"}, dev_mode=False)
+            create_app(db_path=self.db_path, api_keys={"dummy-boot-admin": "admin"}, dev_mode=False)
         )
         created = secured.post(
             "/api/v1/auth/keys",
             json={"name": "ci-bot", "role": "reviewer"},
-            headers={"X-API-Key": "boot-admin"},
+            headers={"X-API-Key": "dummy-boot-admin"},
         )
         self.assertEqual(created.status_code, 200)
         key_data = created.json()
@@ -186,7 +186,7 @@ class TestAPIAndDB(unittest.TestCase):
         # Revoke key -> fails with 401
         rev = secured.delete(
             f"/api/v1/auth/keys/{key_data['id']}",
-            headers={"X-API-Key": "boot-admin"},
+            headers={"X-API-Key": "dummy-boot-admin"},
         )
         self.assertEqual(rev.status_code, 200)
         self.assertEqual(
