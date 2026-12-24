@@ -43,12 +43,22 @@ def _build_parser() -> argparse.ArgumentParser:
     eval_p.add_argument("--format", choices=["text", "json"], default="text")
     eval_p.add_argument("--config", help="Path to .guardrail.json config file")
 
+    serve_p = subparsers.add_parser("serve", help="Start the web dashboard & REST API server")
+    serve_p.add_argument("--host", default="127.0.0.1", help="Bind host")
+    serve_p.add_argument("--port", type=int, default=8000, help="Bind port")
+
     return parser
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "serve":
+        import uvicorn
+
+        uvicorn.run("guardrail.api.app:app", host=args.host, port=args.port, reload=False)
+        return 0
 
     if args.command == "eval":
         config = load_config(args.config)

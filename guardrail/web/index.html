@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI-First PR Diff Guardrail & Evaluation Runner</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --surface: #111827;
+      --surface-2: #1f2937;
+      --border: #2d3748;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --primary: #6366f1;
+      --primary-hover: #4f46e5;
+      --pass: #10b981;
+      --warn: #f59e0b;
+      --fail: #ef4444;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.5;
+    }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 1rem 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .brand { display: flex; align-items: center; gap: 0.75rem; font-weight: 700; font-size: 1.15rem; }
+    .badge {
+      font-size: 0.75rem;
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      background: rgba(99, 102, 241, 0.15);
+      color: #a5b4fc;
+      border: 1px solid rgba(99, 102, 241, 0.35);
+    }
+    .container { max-width: 1280px; margin: 0 auto; padding: 1.5rem 2rem; }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.25rem;
+    }
+    .kpi-label { font-size: 0.8rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .kpi-value { font-size: 1.75rem; font-weight: 700; margin-top: 0.25rem; }
+    .grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 1.5rem; }
+    @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+    .card-title { font-size: 1rem; font-weight: 600; margin-bottom: 1rem; display: flex; justify-content: space-between; align-items: center; }
+    .controls { display: flex; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.75rem; align-items: center; }
+    input[type="text"], select, textarea {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 0.55rem 0.75rem;
+      font-size: 0.9rem;
+    }
+    textarea {
+      width: 100%;
+      min-height: 220px;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      resize: vertical;
+      margin-bottom: 0.75rem;
+    }
+    button {
+      background: var(--primary);
+      color: white;
+      border: none;
+      border-radius: 8px;
+      padding: 0.55rem 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 0.88rem;
+      transition: background 0.15s;
+    }
+    button:hover { background: var(--primary-hover); }
+    button.secondary {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    button.secondary:hover { background: #374151; }
+    .pill {
+      display: inline-block;
+      padding: 0.15rem 0.55rem;
+      border-radius: 6px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+    .pill-PASS, .pill-low { background: rgba(16, 185, 129, 0.15); color: var(--pass); }
+    .pill-WARN, .pill-medium { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
+    .pill-FAIL, .pill-high, .pill-critical { background: rgba(239, 68, 68, 0.15); color: var(--fail); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { text-align: left; padding: 0.6rem 0.5rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 0.75rem; text-transform: uppercase; }
+    .history-item {
+      padding: 0.65rem 0.75rem;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 0.5rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      cursor: pointer;
+      background: var(--surface-2);
+    }
+    .history-item:hover { border-color: var(--primary); }
+    .muted { color: var(--muted); font-size: 0.82rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>🛡️ AI-First PR Diff Guardrail</span>
+      <span class="badge">Enterprise Quality Gate</span>
+    </div>
+    <div class="muted" id="api-status">Connecting...</div>
+  </header>
+
+  <div class="container">
+    <div class="kpis">
+      <div class="kpi-card">
+        <div class="kpi-label">Total PR Scans</div>
+        <div class="kpi-value" id="kpi-scans">0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Policy Pass Rate</div>
+        <div class="kpi-value" id="kpi-pass-rate">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Eval F1 Score</div>
+        <div class="kpi-value" id="kpi-f1">—</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">False Positive Rate</div>
+        <div class="kpi-value" id="kpi-fpr">—</div>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div>
+        <div class="card">
+          <div class="card-title">
+            <span>Analyze Pull Request Diff</span>
+            <div style="display:flex; gap:0.5rem;">
+              <button class="secondary" onclick="loadSample('vuln')">Load Vulnerable Sample</button>
+              <button class="secondary" onclick="loadSample('clean')">Load Clean Sample</button>
+            </div>
+          </div>
+          <div class="controls">
+            <input type="text" id="pr-title" value="feat: update auth & config" style="flex:1;" placeholder="PR Title" />
+            <select id="fail-on-risk">
+              <option value="high">Fail on: High+</option>
+              <option value="medium">Fail on: Medium+</option>
+              <option value="critical">Fail on: Critical</option>
+              <option value="never">Never Fail</option>
+            </select>
+            <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.85rem;">
+              <input type="checkbox" id="use-ai" /> AI Review
+            </label>
+          </div>
+          <textarea id="diff-input" placeholder="Paste unified git diff here..."></textarea>
+          <button onclick="runAnalysis()">Run Guardrail Analysis</button>
+        </div>
+
+        <div class="card" id="result-card" style="display:none;">
+          <div class="card-title">
+            <span>Analysis Findings</span>
+            <div style="display:flex; gap:0.5rem;">
+              <span class="pill" id="res-policy"></span>
+              <span class="pill" id="res-risk"></span>
+            </div>
+          </div>
+          <div class="muted" id="res-stats" style="margin-bottom:0.75rem;"></div>
+          <table>
+            <thead>
+              <tr><th>Severity</th><th>Rule</th><th>Location</th><th>Message</th></tr>
+            </thead>
+            <tbody id="findings-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div>
+        <div class="card">
+          <div class="card-title">
+            <span>Evaluation Runner (v1.0.0)</span>
+            <button onclick="runEval()">Run Eval Suite</button>
+          </div>
+          <div id="eval-output" class="muted">Click "Run Eval Suite" to benchmark precision, recall, F1, and FPR.</div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <span>Recent Scans (SQLite)</span>
+            <button class="secondary" onclick="loadHistory()">Refresh</button>
+          </div>
+          <div id="history-list" class="muted">No scans yet.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const VULN_DIFF = `diff --git a/app/auth.py b/app/auth.py\n--- a/app/auth.py\n+++ b/app/auth.py\n@@ -1,2 +1,4 @@\n import requests\n+API_KEY = "sk_live_secret_987654"\n+requests.get("https://internal.api", verify=False)\n`;
+    const CLEAN_DIFF = `diff --git a/app/utils.py b/app/utils.py\n--- a/app/utils.py\n+++ b/app/utils.py\n@@ -1,2 +1,3 @@\n def add(a: int, b: int) -> int:\n+    return a + b\n`;
+
+    function loadSample(kind) {
+      document.getElementById('diff-input').value = kind === 'vuln' ? VULN_DIFF : CLEAN_DIFF;
+      document.getElementById('pr-title').value = kind === 'vuln' ? 'feat: external auth integration' : 'refactor: clean math helper';
+    }
+
+    async function checkHealth() {
+      try {
+        const res = await fetch('/api/health');
+        const data = await res.json();
+        document.getElementById('api-status').textContent = `● API Online (v${data.version})`;
+      } catch {
+        document.getElementById('api-status').textContent = '○ API Offline';
+      }
+    }
+
+    function renderResult(data) {
+      document.getElementById('result-card').style.display = 'block';
+      const pol = document.getElementById('res-policy');
+      pol.textContent = `Policy: ${data.policy ? data.policy.status : data.policy_status}`;
+      pol.className = `pill pill-${data.policy ? data.policy.status : data.policy_status}`;
+      const risk = document.getElementById('res-risk');
+      risk.textContent = `Risk: ${data.risk}`;
+      risk.className = `pill pill-${data.risk}`;
+      document.getElementById('res-stats').textContent =
+        `Files: ${data.files_changed} | Added: +${data.lines_added} | Removed: -${data.lines_removed}`;
+
+      const tbody = document.getElementById('findings-body');
+      tbody.innerHTML = '';
+      if (!data.findings.length) {
+        tbody.innerHTML = '<tr><td colspan="4" class="muted">No security or quality issues detected.</td></tr>';
+        return;
+      }
+      for (const f of data.findings) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+          <td><span class="pill pill-${f.severity}">${f.severity}</span></td>
+          <td><code>${f.rule}</code></td>
+          <td><code>${f.file}${f.line ? ':' + f.line : ''}</code></td>
+          <td>${f.message}</td>
+        `;
+        tbody.appendChild(tr);
+      }
+    }
+
+    async function runAnalysis() {
+      const diff = document.getElementById('diff-input').value;
+      if (!diff.trim()) return;
+      const res = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: document.getElementById('pr-title').value,
+          diff,
+          use_ai_mock: document.getElementById('use-ai').checked,
+          fail_on_risk: document.getElementById('fail-on-risk').value
+        })
+      });
+      const data = await res.json();
+      renderResult(data);
+      loadHistory();
+    }
+
+    async function runEval() {
+      const res = await fetch('/api/evaluate', { method: 'POST' });
+      const data = await res.json();
+      const m = data.metrics;
+      document.getElementById('kpi-f1').textContent = `${(m.f1 * 100).toFixed(0)}%`;
+      document.getElementById('kpi-fpr').textContent = `${(m.false_positive_rate * 100).toFixed(0)}%`;
+      document.getElementById('eval-output').innerHTML = `
+        <div><strong>Dataset v${data.dataset_version}</strong> (${m.total_cases} cases)</div>
+        <div style="margin-top:0.5rem;">
+          Precision: <strong>${(m.precision * 100).toFixed(1)}%</strong> |
+          Recall: <strong>${(m.recall * 100).toFixed(1)}%</strong> |
+          Severity Acc: <strong>${(m.severity_accuracy * 100).toFixed(1)}%</strong>
+        </div>
+      `;
+    }
+
+    async function loadHistory() {
+      const res = await fetch('/api/analyses');
+      const data = await res.json();
+      const items = data.items || [];
+      document.getElementById('kpi-scans').textContent = items.length;
+      if (items.length) {
+        const passed = items.filter(i => i.policy_status !== 'FAIL').length;
+        document.getElementById('kpi-pass-rate').textContent = `${Math.round((passed / items.length) * 100)}%`;
+      }
+      const list = document.getElementById('history-list');
+      if (!items.length) {
+        list.innerHTML = '<div class="muted">No scans yet.</div>';
+        return;
+      }
+      list.innerHTML = '';
+      for (const item of items) {
+        const div = document.createElement('div');
+        div.className = 'history-item';
+        div.innerHTML = `
+          <div>
+            <div style="font-weight:600; font-size:0.88rem;">${item.title}</div>
+            <div class="muted">${item.findings.length} findings · ${item.files_changed} files</div>
+          </div>
+          <span class="pill pill-${item.policy_status}">${item.policy_status}</span>
+        `;
+        div.onclick = () => renderResult(item);
+        list.appendChild(div);
+      }
+    }
+
+    loadSample('vuln');
+    checkHealth();
+    loadHistory();
+  </script>
+</body>
+</html>
