@@ -21,7 +21,7 @@ class TestAPIAndDB(unittest.TestCase):
     def test_frontend_serves_html(self) -> None:
         resp = self.client.get("/")
         self.assertEqual(resp.status_code, 200)
-        self.assertIn("AI-First PR Diff Guardrail", resp.text)
+        self.assertIn("Guardrail AI", resp.text)
 
     def test_health_endpoint(self) -> None:
         resp = self.client.get("/api/health")
