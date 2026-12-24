@@ -249,6 +249,19 @@
     <div class="content">
       <!-- DASHBOARD VIEW -->
       <div id="view-dashboard" class="view active">
+        <div class="card" style="background:linear-gradient(135deg, rgba(99,102,241,0.12), rgba(56,189,248,0.06)); border-color:rgba(99,102,241,0.28); display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:1rem; padding:1rem 1.25rem;">
+          <div>
+            <div style="font-weight:700; font-size:0.95rem;">Quick Start — Try Guardrail AI in 3 Steps</div>
+            <div class="muted" style="margin-top:0.2rem;">1. Pick a sample or paste any <code>git diff</code> &nbsp;→&nbsp; 2. Click <strong>Run Guardrail Analysis</strong> &nbsp;→&nbsp; 3. Export Markdown/JSON or inspect history.</div>
+          </div>
+          <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+            <button class="ghost" onclick="loadSample('vuln')">Secrets &amp; TLS</button>
+            <button class="ghost" onclick="loadSample('sqli')">SQLi &amp; Shell</button>
+            <button class="ghost" onclick="loadSample('auth')">Auth (No Tests)</button>
+            <button class="ghost" onclick="loadSample('clean')">Clean PR</button>
+          </div>
+        </div>
+
         <div class="kpis">
           <div class="kpi"><div class="kpi-label">Total PR Scans</div><div class="kpi-val" id="kpi-scans">0</div></div>
           <div class="kpi"><div class="kpi-label">Policy Pass Rate</div><div class="kpi-val" id="kpi-pass">—</div></div>
@@ -287,7 +300,9 @@
             <div class="card" id="result-card">
               <div class="card-header">
                 <span class="card-title">Quality Gate Report</span>
-                <div style="display:flex; gap:0.45rem;">
+                <div style="display:flex; gap:0.45rem; align-items:center; flex-wrap:wrap;">
+                  <button class="ghost" style="padding:0.28rem 0.6rem; font-size:0.75rem;" onclick="copyMarkdown()">Copy Markdown</button>
+                  <button class="ghost" style="padding:0.28rem 0.6rem; font-size:0.75rem;" onclick="downloadJSON()">Download JSON</button>
                   <span class="pill" id="res-policy">READY</span>
                   <span class="pill" id="res-risk">—</span>
                 </div>
@@ -414,6 +429,7 @@
     }
 
     function renderResult(data) {
+      lastResult = data;
       const status = data.policy ? data.policy.status : data.policy_status;
       const pol = document.getElementById('res-policy');
       pol.textContent = `Policy: ${status}`;
