@@ -1,5 +1,7 @@
 """Enterprise CI quality gate policy evaluation."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -14,7 +16,7 @@ _RISK_ORDER = {"low": 0, "medium": 1, "high": 2, "critical": 3}
 class PolicyDecision:
     status: str  # "PASS" | "WARN" | "BLOCK" | "ERROR"
     exit_code: int
-    policy_version: str = "1.0.0"
+    policy_version: str = "1.1.0"
     reasons: list[str] = field(default_factory=list)
     exemptions_applied: list[str] = field(default_factory=list)
 
@@ -49,7 +51,9 @@ def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecis
             status="ERROR",
             exit_code=2,
             policy_version=policy.policy_version,
-            reasons=[f"AI review failed under fail-closed policy: {result.ai_error or 'unknown error'}"],
+            reasons=[
+                f"AI review failed under fail-closed policy: {result.ai_error or 'unknown error'}"
+            ],
         )
 
     exempt_map = _active_exemptions(policy.exemptions)
@@ -58,6 +62,8 @@ def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecis
     for f in result.findings:
         if f.rule in exempt_map:
             applied_exemptions.append(f"{f.rule}: {exempt_map[f.rule].justification}")
+            continue
+        if f.confidence < policy.min_confidence:
             continue
         effective_findings.append(f)
 
@@ -69,9 +75,17 @@ def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecis
     for f in effective_findings:
         if f.rule in policy.blocked_rules:
             reasons.append(f"Blocked rule triggered: '{f.rule}'")
+        if f.cwe and f.cwe in policy.blocked_cwes:
+            reasons.append(f"Blocked CWE triggered: '{f.cwe}'")
+        if f.owasp and any(f.owasp.startswith(o) for o in policy.blocked_owasp):
+            reasons.append(f"Blocked OWASP category triggered: '{f.owasp}'")
+        if policy.require_evidence and not (f.evidence or "").strip():
+            reasons.append(f"Finding '{f.rule}' missing required evidence")
 
     if counts["critical"] > policy.max_critical:
-        reasons.append(f"critical findings ({counts['critical']}) > max_critical ({policy.max_critical})")
+        reasons.append(
+            f"critical findings ({counts['critical']}) > max_critical ({policy.max_critical})"
+        )
     if counts["high"] > policy.max_high:
         reasons.append(f"high findings ({counts['high']}) > max_high ({policy.max_high})")
     if counts["medium"] > policy.max_medium:
@@ -82,7 +96,9 @@ def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecis
     if policy.fail_on_risk != "never" and effective_findings:
         max_sev = max(effective_findings, key=lambda f: _RISK_ORDER.get(f.severity, 0)).severity
         if _RISK_ORDER.get(max_sev, 0) >= _RISK_ORDER.get(policy.fail_on_risk, 99):
-            reasons.append(f"finding severity '{max_sev}' meets/exceeds fail_on_risk '{policy.fail_on_risk}'")
+            reasons.append(
+                f"finding severity '{max_sev}' meets/exceeds fail_on_risk '{policy.fail_on_risk}'"
+            )
 
     if reasons:
         return PolicyDecision(

@@ -172,7 +172,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
 
-    diff_text = Path(diff_path).read_text(encoding="utf-8")
+    raw_bytes = Path(diff_path).read_bytes()
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        diff_text = raw_bytes.decode("utf-16")
+    else:
+        diff_text = raw_bytes.decode("utf-8", errors="replace")
     config = load_config(args.config)
     service = ReviewService(config=config)
     outcome = service.review(

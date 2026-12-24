@@ -76,6 +76,29 @@ class TestDiffAndRules(unittest.TestCase):
         self.assertEqual(len(result.findings), 1)
         self.assertEqual(result.findings[0].rule, "no-print")
 
+    def test_synthetic_test_fixture_downgraded_while_prod_stays_high(self) -> None:
+        test_diff = (
+            "diff --git a/tests/test_sec.py b/tests/test_sec.py\n"
+            "--- a/tests/test_sec.py\n"
+            "+++ b/tests/test_sec.py\n"
+            "@@ -1,1 +1,3 @@\n"
+            "+    '+\"API_KEY = \\'sk_live_secret_12345\\'\"'\n"
+            "+    '+    eval(user)\\n'\n"
+        )
+        res = analyze_diff(test_diff)
+        self.assertEqual(res.risk, "low")
+        self.assertTrue(all(f.severity == "low" for f in res.findings))
+
+        prod_diff = (
+            "diff --git a/app/handler.py b/app/handler.py\n"
+            "--- a/app/handler.py\n"
+            "+++ b/app/handler.py\n"
+            "@@ -1,1 +1,2 @@\n"
+            "+eval(user_input)\n"
+        )
+        prod_res = analyze_diff(prod_diff)
+        self.assertEqual(prod_res.risk, "high")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -101,6 +101,21 @@ class GitHubClient:
         if not _REPO_RE.match(repo):
             raise ValueError(f"Invalid GitHub repository format: '{repo}' (expected owner/repo)")
 
+    def list_pull_requests(self, repo: str, state: str = "open") -> list[dict[str, Any]]:
+        self._validate_repo(repo)
+        data = self._request("GET", f"/repos/{repo}/pulls?state={state}&per_page=25")
+        return [
+            {
+                "number": int(pr["number"]),
+                "title": str(pr.get("title", "")),
+                "author": str(pr.get("user", {}).get("login", "unknown")),
+                "head_sha": str(pr.get("head", {}).get("sha", "")),
+                "base_ref": str(pr.get("base", {}).get("ref", "main")),
+                "html_url": str(pr.get("html_url", "")),
+            }
+            for pr in data
+        ]
+
     def fetch_pr_metadata(self, repo: str, pr_number: int) -> PRMetadata:
         self._validate_repo(repo)
         data = self._request("GET", f"/repos/{repo}/pulls/{pr_number}")
@@ -248,6 +263,8 @@ def review_pull_request(
         diff_text,
         ReviewOptions(
             title=f"PR #{meta.number}: {meta.title}",
+            repo_name=repo,
+            commit_sha=meta.head_sha,
             use_ai=use_ai,
             use_ai_mock=use_ai_mock,
             actor=f"github:{meta.author}",
@@ -255,14 +272,30 @@ def review_pull_request(
         ),
     )
 
+    if db is not None:
+        db.upsert_repository(
+            name=repo,
+            default_branch=meta.base_ref,
+            last_commit_sha=meta.head_sha,
+            risk_score=outcome.result.risk,
+        )
+
     comment_body = format_pr_comment(meta, outcome.result, outcome.decision)
     published_comment = None
     inline_review = None
-    if publish:
+    # Safety: never publish PR comments when analysis errored
+    if publish and outcome.decision.status != "ERROR":
         published_comment = gh.publish_review_summary(repo, pr_number, comment_body)
         if publish_inline and meta.head_sha and outcome.result.findings:
             inline_review = gh.publish_inline_review(
                 repo, pr_number, meta.head_sha, outcome.result.findings
+            )
+        if db is not None:
+            db.record_audit(
+                actor=f"github:{meta.author}",
+                action="github_comment_published",
+                resource=f"{repo}#{pr_number}",
+                detail=f"comment_id={published_comment.get('id') if isinstance(published_comment, dict) else None}",
             )
 
     return {
@@ -270,7 +303,7 @@ def review_pull_request(
         "analysis": outcome.result.to_dict(),
         "policy": outcome.decision.to_dict(),
         "comment_body": comment_body,
-        "published": publish,
+        "published": publish and outcome.decision.status != "ERROR",
         "comment_id": published_comment.get("id") if isinstance(published_comment, dict) else None,
         "inline_review_id": inline_review.get("id") if isinstance(inline_review, dict) else None,
     }

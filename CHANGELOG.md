@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 — Enterprise Product Release
+- **Context-Aware Test Fixture Handling**: Differentiated synthetic test-fixture payloads inside `tests/` and `evals/` from production vulnerabilities without globally disabling `possible-secret` or `dangerous-exec`.
+- **Database Migration v4**: Added `repositories`, `findings` (with triage status), and `api_keys` tables with indexed queries and live dashboard aggregations.
+- **Enterprise API v0.4.0**: Added `/api/v1/dashboard/stats`, `/api/v1/repositories`, `/api/v1/findings` (search/filter/triage), `/api/v1/evaluations/datasets`, `/api/v1/policies/preview`, `/api/v1/audit-logs`, `/api/v1/github/pulls`, and `/api/v1/auth/keys` (DB-backed RBAC key lifecycle).
+- **Evaluation Platform**: Added `evals/datasets/v2_regression.json`, `hallucination_rate`, `per_severity`, latency, token, and cost metrics.
+- **Enterprise SaaS UI Redesign**: Complete Linear/Vercel/Sentry-inspired dark/light theme interface with collapsible sidebar, top search/auth/notifications, interactive diff viewer with inline findings, Finding Explorer, AI Reviews, Evaluation Center, Benchmarks, Policy Editor + Live Preview, Audit Logs, GitHub Integrations, and Settings.
+- **Documentation**: Added `API.md` and `TROUBLESHOOTING.md`.
+
 ## 0.3.1 (Hardening & CI Fixes)
 - Fixed all Ruff lint issues and Mypy type errors for Python 3.10+ compatibility.
 - Introduced unified `ReviewService` (`guardrail/review/service.py`) shared across API, CLI, and GitHub PR integration.

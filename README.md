@@ -71,6 +71,14 @@ See [`.env.example`](.env.example) for all supported variables (`GUARDRAIL_LLM_A
 python -m pytest -v
 ```
 
+## Documentation
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) — System layers and design decisions
+- [API.md](API.md) — Versioned REST API & RBAC reference
+- [SECURITY.md](SECURITY.md) — Threat model & security controls
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — Setup, auth, and migration troubleshooting
+- [CHANGELOG.md](CHANGELOG.md) — Release history
+
 ## Limitations
 
 - Deterministic rules use regex heuristics and are not a replacement for full AST-based SAST or dependency SCA scanners.

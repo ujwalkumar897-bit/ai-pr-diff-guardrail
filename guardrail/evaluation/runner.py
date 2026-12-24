@@ -62,7 +62,7 @@ def run_evaluation(
     config: GuardrailConfig | None = None,
     mode: str = "deterministic",
     provider: LLMProvider | None = None,
-    prompt_version: str = "v1",
+    prompt_version: str = "v1.1.0",
 ) -> EvalReport:
     """Run deterministic or AI-assisted evaluation against a versioned dataset."""
     use_ai = mode == "ai" or provider is not None
@@ -72,6 +72,11 @@ def run_evaluation(
 
     case_results: list[tuple[str, list[ExpectedFinding], list[Finding], bool]] = []
     outcomes: list[CaseOutcome] = []
+    total_latency = 0.0
+    total_tokens = 0
+    total_cost = 0.0
+    rejected_ai = 0
+    total_ai = 0
 
     for case in dataset.cases:
         outcome = service.review(
@@ -79,6 +84,14 @@ def run_evaluation(
             ReviewOptions(title=case.id, use_ai=use_ai, persist=False),
         )
         findings = outcome.result.findings
+        rejected_ai += len(outcome.result.rejected_findings)
+        total_ai += len(outcome.result.rejected_findings) + sum(
+            1 for f in findings if f.source == "ai"
+        )
+        total_latency += float(outcome.result.telemetry.get("duration_ms", 0.0))
+        total_tokens += int(outcome.result.telemetry.get("tokens_used", 0))
+        total_cost += float(outcome.result.telemetry.get("estimated_cost_usd", 0.0))
+
         is_safe = case.category == "safe" or len(case.expected_findings) == 0
         case_results.append((case.category, case.expected_findings, findings, is_safe))
 
@@ -92,7 +105,15 @@ def run_evaluation(
             )
         )
 
-    metrics = compute_metrics(case_results)
+    avg_lat = total_latency / len(dataset.cases) if dataset.cases else 0.0
+    metrics = compute_metrics(
+        case_results,
+        rejected_ai_count=rejected_ai,
+        total_ai_count=total_ai,
+        avg_latency_ms=avg_lat,
+        total_tokens=total_tokens,
+        estimated_cost_usd=total_cost,
+    )
     return EvalReport(
         dataset_version=dataset.version,
         guardrail_version=__version__,

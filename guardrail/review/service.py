@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from guardrail.ai.provider import LLMProvider, MockLLMProvider, OpenAICompatibleProvider
-from guardrail.ai.reviewer import AIReviewer
+from guardrail.ai.reviewer import PROMPT_VERSION, AIReviewer
 from guardrail.db.database import Database
 from guardrail.diff.parser import parse_unified_diff
 from guardrail.models import AnalysisResult
@@ -26,6 +26,8 @@ class ReviewOptions:
     """Configuration options for a single review execution."""
 
     title: str = "Untitled PR Diff"
+    repo_name: str = "local/manual"
+    commit_sha: str = ""
     use_ai: bool = False
     use_ai_mock: bool = False
     output_format: str = "json"
@@ -47,6 +49,7 @@ class ReviewOutcome:
             "id": self.record_id,
             "correlation_id": self.result.correlation_id,
             "title": self.result.telemetry.get("title", "Untitled PR Diff"),
+            "repo_name": self.result.telemetry.get("repo_name", "local/manual"),
             "risk": self.result.risk,
             "files_changed": self.result.files_changed,
             "lines_added": self.result.lines_added,
@@ -75,7 +78,10 @@ class ReviewService:
         self.config = config or GuardrailConfig()
         self.db = db
         self.provider = provider
-        self.validator = validator or FindingValidator()
+        self.validator = validator or FindingValidator(
+            min_confidence=self.config.policy.min_confidence,
+            require_evidence_for_ai=self.config.policy.require_evidence,
+        )
 
     def review(self, diff_text: str, options: ReviewOptions | None = None) -> ReviewOutcome:
         opts = options or ReviewOptions()
@@ -90,6 +96,9 @@ class ReviewService:
         provider_latency = 0.0
         tokens_used = 0
         cost_usd = 0.0
+        model_used = "deterministic-only"
+        prompt_ver = "none"
+        diff_truncated = False
 
         # 3-6. Optional AI analysis -> Schema validation -> Evidence/location verification -> Deduplication
         if opts.use_ai or opts.use_ai_mock or self.provider is not None:
@@ -98,7 +107,10 @@ class ReviewService:
                 active_provider = (
                     MockLLMProvider() if opts.use_ai_mock else OpenAICompatibleProvider()
                 )
+            model_used = active_provider.model_name
+            prompt_ver = PROMPT_VERSION
             outcome = AIReviewer(active_provider).review_with_telemetry(diff_text)
+            diff_truncated = outcome.diff_truncated
             if outcome.error:
                 result.ai_status = "failed"
                 result.ai_error = outcome.error
@@ -128,6 +140,12 @@ class ReviewService:
         duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         result.telemetry = {
             "title": opts.title,
+            "repo_name": opts.repo_name,
+            "commit_sha": opts.commit_sha,
+            "model_used": model_used,
+            "prompt_version": prompt_ver,
+            "ai_status": result.ai_status,
+            "diff_truncated": diff_truncated,
             "duration_ms": duration_ms,
             "provider_latency_ms": provider_latency,
             "tokens_used": tokens_used,
@@ -148,6 +166,7 @@ class ReviewService:
         record_id: int | None = None
         if opts.persist and self.db is not None:
             findings_dicts = [f.to_dict() for f in result.findings]
+            rejected_dicts = [f.to_dict() for f in result.rejected_findings]
             record_id = self.db.save_analysis(
                 title=opts.title,
                 risk=result.risk,
@@ -160,16 +179,20 @@ class ReviewService:
                 diff_text=diff_text,
                 correlation_id=result.correlation_id,
                 metadata=result.telemetry,
+                repo_name=opts.repo_name,
+                rejected_findings=rejected_dicts,
             )
             self.db.record_audit(
                 actor=opts.actor,
-                action="analyze",
+                action="review_completed",
                 resource=f"analysis:{record_id}",
-                detail=f"policy={decision.status} risk={result.risk}",
+                detail=f"repo={opts.repo_name} policy={decision.status} risk={result.risk}",
             )
 
         # 10. Structured reporting
-        formatted = format_analysis(result, fmt=options.output_format if options else "json", decision=decision)
+        formatted = format_analysis(
+            result, fmt=options.output_format if options else "json", decision=decision
+        )
         return ReviewOutcome(
             result=result,
             decision=decision,

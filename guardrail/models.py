@@ -1,5 +1,7 @@
 """Core domain models for diff analysis, findings, validation, and telemetry."""
 
+from __future__ import annotations
+
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -25,6 +27,13 @@ class ValidationStatus(str, Enum):
     POTENTIAL = "potential"
     REJECTED = "rejected"
     SUPPRESSED = "suppressed"
+
+
+class TriageStatus(str, Enum):
+    OPEN = "open"
+    ACKNOWLEDGED = "acknowledged"
+    RESOLVED = "resolved"
+    FALSE_POSITIVE = "false_positive"
 
 
 class DetectionSource(str, Enum):
@@ -75,6 +84,7 @@ class Finding:
     explanation: str = ""
     remediation: str = ""
     validation_status: str = ValidationStatus.POTENTIAL.value
+    triage_status: str = TriageStatus.OPEN.value
     rejection_reason: str | None = None
 
     def __post_init__(self) -> None:
@@ -102,6 +112,7 @@ class Finding:
             "evidence": self.evidence,
             "source": self.source,
             "validation_status": self.validation_status,
+            "triage_status": self.triage_status,
         }
         if self.rejection_reason:
             data["rejection_reason"] = self.rejection_reason

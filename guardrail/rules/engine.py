@@ -1,11 +1,12 @@
-"""Deterministic rule-based diff analysis engine with CWE/OWASP mapping and language awareness."""
+"""Deterministic rule-based diff analysis engine with CWE/OWASP mapping and context awareness."""
+
+from __future__ import annotations
 
 import fnmatch
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from re import Pattern
 
 from guardrail.diff.parser import parse_unified_diff
 from guardrail.models import (
@@ -41,7 +42,7 @@ class RuleDefinition:
     """Compiled deterministic rule with security metadata."""
 
     rule_id: str
-    pattern: Pattern[str]
+    pattern: re.Pattern[str]
     severity: str
     message: str
     suggestion: str
@@ -110,7 +111,7 @@ BUILTIN_RULES: list[RuleDefinition] = [
     RuleDefinition(
         rule_id="dangerous-exec",
         pattern=re.compile(
-            r"(?i)(\beval\s*\(|\bexec\s*\(|subprocess\.[a-zA-Z_]+\([^)]*shell\s*=\s*True|os\.system\s*\()"
+            r"(?i)((?<!\.)\beval\s*\(|(?<!\.)\bexec\s*\(|subprocess\.[a-zA-Z_]+\([^)]*shell\s*=\s*True|os\.system\s*\()"
         ),
         severity=Severity.HIGH.value,
         message="Potentially dangerous dynamic code or shell execution",
@@ -213,7 +214,10 @@ BUILTIN_RULES: list[RuleDefinition] = [
 ]
 
 _AUTH_PATH_RE = re.compile(r"(?i)(auth|permission|rbac|acl|security|login|session)")
-_TEST_PATH_RE = re.compile(r"(?i)(test_|_test\.|\.test\.|\.spec\.|tests/)")
+_TEST_PATH_RE = re.compile(r"(?i)(test_|_test\.|\.test\.|\.spec\.|tests/|evals/)")
+_SYNTHETIC_FIXTURE_RE = re.compile(
+    r"(?i)(^\s*['\"]\+|dummy|example|placeholder|synthetic|fixture|sk_live_secret|sk_test_)"
+)
 
 
 def _detect_language(file_path: str) -> str:
@@ -233,6 +237,27 @@ def _is_suppression_active(sup: SuppressionRule, rule_id: str, file_path: str) -
         except ValueError:
             return False
     return True
+
+
+def _is_synthetic_test_fixture(file_path: str, line_content: str, rule_id: str) -> bool:
+    """Return True when a match is an intentional test payload rather than production code."""
+    if not _TEST_PATH_RE.search(file_path):
+        return False
+    stripped = line_content.strip()
+    # Inside tests/, diff-string payloads are synthetic fixtures
+    if stripped.startswith(('"+', "'+")):
+        return True
+    if rule_id == "possible-secret":
+        return bool(_SYNTHETIC_FIXTURE_RE.search(stripped))
+    # Other non-secret rules inside unit tests (e.g., testing eval/pickle parsers)
+    return rule_id in {
+        "dangerous-exec",
+        "sql-injection-risk",
+        "command-injection-risk",
+        "path-traversal-risk",
+        "unsafe-deserialization",
+        "tls-verification-disabled",
+    }
 
 
 class RuleEngine:
@@ -316,20 +341,39 @@ class RuleEngine:
                         continue
                     seen_keys.add(dedup_key)
 
+                    is_fixture = _is_synthetic_test_fixture(
+                        fd.path, line.content, rule.rule_id
+                    )
+                    eff_sev = (
+                        Severity.LOW.value
+                        if is_fixture
+                        else self._effective_severity(rule.rule_id, rule.severity)
+                    )
+                    explanation = (
+                        f"{rule.message} detected inside test fixture `{fd.path}` at line "
+                        f"{line.line_number} (downgraded to advisory low severity)."
+                        if is_fixture
+                        else f"{rule.message} detected in `{fd.path}` at line {line.line_number}."
+                    )
+
                     finding = Finding(
                         rule=rule.rule_id,
-                        severity=self._effective_severity(rule.rule_id, rule.severity),
-                        confidence=rule.confidence,
+                        severity=eff_sev,
+                        confidence=0.45 if is_fixture else rule.confidence,
                         cwe=rule.cwe,
                         owasp=rule.owasp,
                         message=rule.message,
-                        explanation=f"{rule.message} detected in `{fd.path}` at line {line.line_number}.",
+                        explanation=explanation,
                         remediation=rule.suggestion,
                         file=fd.path,
                         line=line.line_number,
                         source=DetectionSource.DETERMINISTIC.value,
                         evidence=line.content.strip()[:200],
-                        validation_status=rule.validation_status,
+                        validation_status=(
+                            ValidationStatus.POTENTIAL.value
+                            if is_fixture
+                            else rule.validation_status
+                        ),
                     )
 
                     sup = self._matching_suppression(rule.rule_id, fd.path)
