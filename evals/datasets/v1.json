@@ -1,0 +1,58 @@
+{
+  "version": "1.0.0",
+  "description": "Core evaluation dataset for AI-First PR Diff Guardrail covering secrets, TLS, SQLi, exec, missing tests, and safe diffs.",
+  "cases": [
+    {
+      "id": "vuln-hardcoded-secret",
+      "category": "vulnerable",
+      "description": "Hardcoded API key added in config file",
+      "diff": "diff --git a/app/config.py b/app/config.py\n--- a/app/config.py\n+++ b/app/config.py\n@@ -1,2 +1,3 @@\n DEBUG = False\n+API_KEY = \"sk_live_1234567890abcdef\"\n",
+      "expected_findings": [
+        { "rule": "possible-secret", "severity": "high", "file": "app/config.py", "line": 2 }
+      ]
+    },
+    {
+      "id": "vuln-tls-disabled",
+      "category": "vulnerable",
+      "description": "TLS verification disabled in requests call",
+      "diff": "diff --git a/app/client.py b/app/client.py\n--- a/app/client.py\n+++ b/app/client.py\n@@ -1,2 +1,3 @@\n import requests\n+resp = requests.get(\"https://example.com\", verify=False)\n",
+      "expected_findings": [
+        { "rule": "tls-verification-disabled", "severity": "high", "file": "app/client.py", "line": 2 }
+      ]
+    },
+    {
+      "id": "vuln-sql-injection",
+      "category": "vulnerable",
+      "description": "SQL injection via f-string in cursor.execute",
+      "diff": "diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/app/db.py\n@@ -1,2 +1,3 @@\n def get_user(cursor, user_id):\n+    cursor.execute(f\"SELECT * FROM users WHERE id = {user_id}\")\n",
+      "expected_findings": [
+        { "rule": "sql-injection-risk", "severity": "high", "file": "app/db.py", "line": 2 }
+      ]
+    },
+    {
+      "id": "vuln-dangerous-exec",
+      "category": "vulnerable",
+      "description": "Shell execution with shell=True",
+      "diff": "diff --git a/app/runner.py b/app/runner.py\n--- a/app/runner.py\n+++ b/app/runner.py\n@@ -1,2 +1,3 @@\n import subprocess\n+subprocess.run(cmd, shell=True)\n",
+      "expected_findings": [
+        { "rule": "dangerous-exec", "severity": "high", "file": "app/runner.py", "line": 2 }
+      ]
+    },
+    {
+      "id": "missing-test-auth",
+      "category": "missing-test",
+      "description": "Auth file modified without any test file changes",
+      "diff": "diff --git a/app/auth.py b/app/auth.py\n--- a/app/auth.py\n+++ b/app/auth.py\n@@ -1,2 +1,3 @@\n def is_admin(user):\n+    return user.role == \"admin\"\n",
+      "expected_findings": [
+        { "rule": "security-change-without-test-hint", "severity": "medium", "file": "app/auth.py", "line": 2 }
+      ]
+    },
+    {
+      "id": "safe-clean-refactor",
+      "category": "safe",
+      "description": "Clean utility function with no security issues",
+      "diff": "diff --git a/app/utils.py b/app/utils.py\n--- a/app/utils.py\n+++ b/app/utils.py\n@@ -1,2 +1,4 @@\n def add(a: int, b: int) -> int:\n+    return a + b\n",
+      "expected_findings": []
+    }
+  ]
+}

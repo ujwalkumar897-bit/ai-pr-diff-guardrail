@@ -1,0 +1,71 @@
+"""Text, JSON, and Markdown formatters for analysis and evaluation reports."""
+
+import json
+from typing import Optional
+
+from guardrail.evaluation.runner import EvalReport
+from guardrail.models import AnalysisResult
+from guardrail.policies.policy import PolicyDecision
+
+
+def format_analysis(
+    result: AnalysisResult,
+    fmt: str = "text",
+    decision: Optional[PolicyDecision] = None,
+) -> str:
+    """Format an AnalysisResult as text, json, or markdown."""
+    if fmt == "json":
+        payload = result.to_dict()
+        if decision is not None:
+            payload["policy"] = {
+                "status": decision.status,
+                "reasons": decision.reasons,
+            }
+        return json.dumps(payload, indent=2)
+
+    if fmt == "markdown":
+        lines = [
+            "## AI-First PR Diff Guardrail Report",
+            f"- **Risk:** `{result.risk}`",
+            f"- **Files changed:** {result.files_changed} | **Added:** +{result.lines_added} | **Removed:** -{result.lines_removed}",
+        ]
+        if decision is not None:
+            lines.append(f"- **Policy Gate:** **{decision.status}**")
+        if result.summary:
+            lines.append(f"\n### AI Summary\n{result.summary}")
+        if result.findings:
+            lines.append("\n### Findings")
+            lines.append("| Severity | Rule | File | Line | Source | Message |")
+            lines.append("|---|---|---|---|---|---|")
+            for f in result.findings:
+                loc = str(f.line) if f.line is not None else "-"
+                lines.append(f"| `{f.severity}` | `{f.rule}` | `{f.file}` | {loc} | {f.source} | {f.message} |")
+        else:
+            lines.append("\nNo findings detected.")
+        return "\n".join(lines)
+
+    # Default: text
+    lines = [
+        f"Risk: {result.risk} | Files: {result.files_changed} | Added: {result.lines_added} | Removed: {result.lines_removed}"
+    ]
+    if decision is not None:
+        lines.append(f"Policy: {decision.status}")
+    for f in result.findings:
+        loc = f":{f.line}" if f.line is not None else ""
+        lines.append(f"[{f.severity.upper()}] ({f.source}) {f.rule} at {f.file}{loc}: {f.message}")
+    return "\n".join(lines)
+
+
+def format_evaluation(report: EvalReport, fmt: str = "text") -> str:
+    """Format an EvalReport as text or json."""
+    if fmt == "json":
+        return json.dumps(report.to_dict(), indent=2)
+
+    m = report.metrics
+    lines = [
+        f"Evaluation Report (Dataset v{report.dataset_version} | Guardrail v{report.guardrail_version})",
+        f"Cases: {m.total_cases} | TP: {m.true_positives} | FP: {m.false_positives} | FN: {m.false_negatives}",
+        f"Precision: {m.precision:.2%} | Recall: {m.recall:.2%} | F1: {m.f1:.2%}",
+        f"FPR: {m.false_positive_rate:.2%} | Severity Acc: {m.severity_accuracy:.2%} | Evidence Acc: {m.evidence_accuracy:.2%}",
+    ]
+    return "\n".join(lines)
