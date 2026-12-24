@@ -1,704 +1,1170 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Guardrail AI — Enterprise PR Security &amp; Evaluation Platform</title>
+  <title>Guardrail — AI-First PR Security &amp; Evaluation Platform</title>
   <style>
-    :root {
-      --bg: #07090f;
-      --sidebar: #0c101b;
-      --surface: #111726;
-      --surface-2: #182034;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-hover: rgba(99, 102, 241, 0.45);
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --primary: #6366f1;
-      --primary-glow: rgba(99, 102, 241, 0.25);
+    :root, [data-theme="dark"] {
+      --bg: #09090b;
+      --bg-elevated: #111114;
+      --bg-subtle: #18181b;
+      --border: #27272a;
+      --border-strong: #3f3f46;
+      --text: #fafafa;
+      --text-secondary: #a1a1aa;
+      --text-muted: #71717a;
+      --accent: #6366f1;
+      --accent-soft: rgba(99, 102, 241, 0.14);
       --pass: #10b981;
+      --pass-soft: rgba(16, 185, 129, 0.12);
       --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.12);
       --fail: #ef4444;
+      --fail-soft: rgba(239, 68, 68, 0.12);
+      --diff-add-bg: rgba(16, 185, 129, 0.12);
+      --diff-del-bg: rgba(239, 68, 68, 0.12);
+      --shadow: 0 1px 2px rgba(0,0,0,0.4);
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    [data-theme="light"] {
+      --bg: #f8fafc;
+      --bg-elevated: #ffffff;
+      --bg-subtle: #f1f5f9;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --accent: #4f46e5;
+      --accent-soft: rgba(79, 70, 229, 0.10);
+      --pass: #059669;
+      --pass-soft: rgba(5, 150, 105, 0.10);
+      --warn: #d97706;
+      --warn-soft: rgba(217, 119, 6, 0.10);
+      --fail: #dc2626;
+      --fail-soft: rgba(220, 38, 38, 0.10);
+      --diff-add-bg: rgba(16, 185, 129, 0.12);
+      --diff-del-bg: rgba(239, 68, 68, 0.10);
+      --shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       background: var(--bg);
       color: var(--text);
-      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      font-size: 13.5px;
+      line-height: 1.5;
       display: flex;
       min-height: 100vh;
     }
+    /* Sidebar */
     aside {
-      width: 245px;
-      background: var(--sidebar);
+      width: 244px;
+      background: var(--bg-elevated);
       border-right: 1px solid var(--border);
-      padding: 1.25rem 1rem;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
+      padding: 14px 10px;
       flex-shrink: 0;
+      transition: width 0.18s ease;
     }
+    aside.collapsed { width: 64px; }
+    aside.collapsed .hide-collapsed { display: none; }
     .brand {
       display: flex;
       align-items: center;
-      gap: 0.65rem;
-      font-weight: 700;
-      font-size: 1.05rem;
-      padding: 0.25rem 0.5rem 1.15rem;
+      justify-content: space-between;
+      padding: 4px 8px 14px;
       border-bottom: 1px solid var(--border);
-      margin-bottom: 0.85rem;
+      margin-bottom: 10px;
     }
-    .brand-icon {
-      width: 32px;
-      height: 32px;
-      border-radius: 8px;
-      background: linear-gradient(135deg, #6366f1, #38bdf8);
-      display: grid;
-      place-items: center;
-      box-shadow: 0 0 16px var(--primary-glow);
+    .brand-left { display: flex; align-items: center; gap: 9px; font-weight: 600; font-size: 14px; }
+    .logo-mark {
+      width: 26px; height: 26px; border-radius: 6px;
+      background: var(--accent); color: #fff;
+      display: grid; place-items: center; font-weight: 700; font-size: 13px; flex-shrink: 0;
+    }
+    .nav-group-label {
+      font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--text-muted); padding: 10px 10px 4px; font-weight: 600;
     }
     .nav-item {
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
-      padding: 0.58rem 0.8rem;
-      border-radius: 8px;
-      color: var(--muted);
-      cursor: pointer;
-      font-size: 0.86rem;
-      font-weight: 500;
-      margin-bottom: 0.2rem;
-      transition: all 0.15s;
+      display: flex; align-items: center; gap: 9px;
+      padding: 7px 10px; border-radius: 6px; color: var(--text-secondary);
+      cursor: pointer; font-size: 13px; font-weight: 500; margin-bottom: 2px;
+      border: 1px solid transparent; transition: background 0.12s, color 0.12s;
     }
-    .nav-item:hover { background: var(--surface); color: var(--text); }
+    .nav-item:hover { background: var(--bg-subtle); color: var(--text); }
     .nav-item.active {
-      background: rgba(99, 102, 241, 0.15);
-      color: #c7d2fe;
-      border: 1px solid rgba(99, 102, 241, 0.3);
+      background: var(--accent-soft); color: var(--text);
+      border-color: rgba(99, 102, 241, 0.25);
     }
-    main { flex: 1; display: flex; flex-direction: column; overflow-x: hidden; }
+    .nav-icon { width: 16px; text-align: center; flex-shrink: 0; font-size: 13px; }
+    /* Main Shell */
+    .shell { flex: 1; display: flex; flex-direction: column; min-width: 0; }
     header {
-      height: 58px;
-      border-bottom: 1px solid var(--border);
-      padding: 0 2rem;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      background: rgba(12, 16, 27, 0.75);
+      height: 52px; border-bottom: 1px solid var(--border);
+      background: var(--bg-elevated); padding: 0 20px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      position: sticky; top: 0; z-index: 20;
     }
-    .status-pill {
-      font-size: 0.78rem;
-      color: var(--pass);
-      background: rgba(16, 185, 129, 0.1);
-      border: 1px solid rgba(16, 185, 129, 0.25);
-      padding: 0.22rem 0.7rem;
-      border-radius: 999px;
+    .breadcrumbs { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); }
+    .breadcrumbs strong { color: var(--text); font-weight: 600; }
+    .topbar-right { display: flex; align-items: center; gap: 8px; }
+    .search-box {
+      background: var(--bg-subtle); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px 10px; color: var(--text);
+      font-size: 12.5px; width: 220px; outline: none;
     }
-    .content { padding: 1.5rem 2rem; max-width: 1360px; width: 100%; margin: 0 auto; }
+    .search-box:focus { border-color: var(--accent); }
+    .icon-btn {
+      background: var(--bg-subtle); border: 1px solid var(--border); color: var(--text-secondary);
+      border-radius: 6px; padding: 5px 9px; cursor: pointer; font-size: 12.5px; font-weight: 500;
+    }
+    .icon-btn:hover { border-color: var(--border-strong); color: var(--text); }
+    .content { padding: 20px 24px; max-width: 1400px; width: 100%; margin: 0 auto; }
     .view { display: none; }
     .view.active { display: block; }
+    /* Components */
     .kpis {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
-      gap: 1rem;
-      margin-bottom: 1.25rem;
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px; margin-bottom: 16px;
+    }
+    .card {
+      background: var(--bg-elevated); border: 1px solid var(--border);
+      border-radius: 8px; padding: 16px; box-shadow: var(--shadow); margin-bottom: 16px;
     }
     .kpi {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 1rem 1.2rem;
+      background: var(--bg-elevated); border: 1px solid var(--border);
+      border-radius: 8px; padding: 14px 16px;
     }
-    .kpi-label { font-size: 0.73rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
-    .kpi-val { font-size: 1.7rem; font-weight: 700; margin-top: 0.25rem; }
-    .grid-2 { display: grid; grid-template-columns: 1.15fr 1fr; gap: 1.25rem; }
-    @media (max-width: 1024px) { .grid-2 { grid-template-columns: 1fr; } aside { display: none; } }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 1.2rem;
-      margin-bottom: 1.25rem;
+    .kpi-label { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+    .kpi-val { font-size: 22px; font-weight: 700; margin-top: 4px; letter-spacing: -0.02em; }
+    .kpi-sub { font-size: 11.5px; color: var(--text-secondary); margin-top: 2px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .grid-pr { display: grid; grid-template-columns: 240px 1fr; gap: 14px; }
+    @media (max-width: 960px) {
+      .grid-2, .grid-pr { grid-template-columns: 1fr; }
+      aside { position: fixed; left: -260px; top: 0; bottom: 0; z-index: 50; }
+      aside.mobile-open { left: 0; }
+      .search-box { width: 130px; }
     }
     .card-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 0.9rem;
-      gap: 0.75rem;
-      flex-wrap: wrap;
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 12px; gap: 10px; flex-wrap: wrap;
     }
-    .card-title { font-size: 0.98rem; font-weight: 600; }
-    .row { display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center; margin-bottom: 0.8rem; }
-    input[type="text"], input[type="number"], select, textarea {
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      color: var(--text);
-      border-radius: 8px;
-      padding: 0.5rem 0.75rem;
-      font-size: 0.86rem;
-      outline: none;
+    .card-title { font-size: 14px; font-weight: 600; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+    input[type="text"], input[type="number"], input[type="password"], select, textarea {
+      background: var(--bg-subtle); border: 1px solid var(--border);
+      color: var(--text); border-radius: 6px; padding: 6px 10px; font-size: 13px; outline: none;
     }
-    textarea {
-      width: 100%;
-      min-height: 215px;
-      font-family: var(--mono);
-      font-size: 0.8rem;
-      line-height: 1.5;
-      resize: vertical;
-      margin-bottom: 0.8rem;
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+    textarea { width: 100%; min-height: 190px; font-family: var(--mono); font-size: 12px; resize: vertical; }
+    button.primary {
+      background: var(--accent); color: #fff; border: none; border-radius: 6px;
+      padding: 7px 14px; font-weight: 500; font-size: 13px; cursor: pointer;
     }
-    button {
-      background: linear-gradient(135deg, #6366f1, #4f46e5);
-      color: #fff;
-      border: none;
-      border-radius: 8px;
-      padding: 0.52rem 1rem;
-      font-weight: 600;
-      font-size: 0.84rem;
-      cursor: pointer;
+    button.primary:hover { opacity: 0.92; }
+    button.secondary {
+      background: var(--bg-subtle); border: 1px solid var(--border); color: var(--text);
+      border-radius: 6px; padding: 6px 12px; font-weight: 500; font-size: 12.5px; cursor: pointer;
     }
-    button.ghost {
-      background: var(--surface-2);
-      border: 1px solid var(--border);
-      color: var(--text);
-    }
-    button.ghost:hover { border-color: var(--border-hover); }
+    button.secondary:hover { border-color: var(--border-strong); }
     .pill {
-      display: inline-block;
-      padding: 0.16rem 0.5rem;
-      border-radius: 6px;
-      font-size: 0.7rem;
-      font-weight: 700;
-      text-transform: uppercase;
+      display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 5px;
+      font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em;
     }
-    .pill-PASS, .pill-low, .pill-validated { background: rgba(16, 185, 129, 0.15); color: var(--pass); }
-    .pill-WARN, .pill-medium, .pill-potential { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
-    .pill-BLOCK, .pill-FAIL, .pill-ERROR, .pill-high, .pill-critical, .pill-rejected { background: rgba(239, 68, 68, 0.15); color: var(--fail); }
-    table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
-    th, td { text-align: left; padding: 0.58rem 0.45rem; border-bottom: 1px solid var(--border); vertical-align: top; }
-    th { color: var(--muted); font-size: 0.7rem; text-transform: uppercase; }
-    .bar-wrap { background: var(--surface-2); border-radius: 999px; height: 8px; overflow: hidden; margin-top: 0.35rem; }
-    .bar-fill { height: 100%; background: linear-gradient(90deg, #6366f1, #38bdf8); border-radius: 999px; }
-    .muted { color: var(--muted); font-size: 0.82rem; }
+    .pill-PASS, .pill-low, .pill-validated, .pill-resolved, .pill-active { background: var(--pass-soft); color: var(--pass); }
+    .pill-WARN, .pill-medium, .pill-potential, .pill-acknowledged { background: var(--warn-soft); color: var(--warn); }
+    .pill-BLOCK, .pill-FAIL, .pill-ERROR, .pill-high, .pill-critical, .pill-rejected, .pill-open { background: var(--fail-soft); color: var(--fail); }
+    .pill-neutral, .pill-false_positive, .pill-suppressed { background: var(--bg-subtle); color: var(--text-secondary); border: 1px solid var(--border); }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--text-muted); font-size: 11px; text-transform: uppercase; font-weight: 600; letter-spacing: 0.04em; }
+    tr:hover td { background: rgba(128, 128, 128, 0.03); }
+    .muted { color: var(--text-secondary); font-size: 12px; }
+    /* Diff Viewer */
+    .diff-viewer {
+      font-family: var(--mono); font-size: 12px; border: 1px solid var(--border);
+      border-radius: 6px; overflow: auto; max-height: 460px; background: var(--bg);
+    }
+    .diff-line { display: flex; padding: 1px 10px; white-space: pre; }
+    .diff-line.add { background: var(--diff-add-bg); }
+    .diff-line.del { background: var(--diff-del-bg); }
+    .diff-ln { width: 42px; color: var(--text-muted); user-select: none; flex-shrink: 0; }
+    .inline-finding {
+      margin: 4px 10px 6px 48px; padding: 8px 10px; border-left: 3px solid var(--fail);
+      background: var(--bg-elevated); border-radius: 4px; font-family: sans-serif;
+    }
+    .file-tab {
+      padding: 6px 8px; border-radius: 5px; cursor: pointer; font-family: var(--mono);
+      font-size: 11.5px; color: var(--text-secondary); margin-bottom: 3px; word-break: break-all;
+    }
+    .file-tab:hover, .file-tab.active { background: var(--accent-soft); color: var(--text); }
+    /* Bar chart */
+    .bar-row { margin-bottom: 9px; }
+    .bar-head { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
+    .bar-track { height: 7px; border-radius: 999px; background: var(--bg-subtle); overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 0.25s; }
+    /* Modal & Toast */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: none;
+      place-items: center; z-index: 60; padding: 16px;
+    }
+    .modal-backdrop.open { display: grid; }
+    .modal {
+      background: var(--bg-elevated); border: 1px solid var(--border);
+      border-radius: 10px; max-width: 560px; width: 100%; padding: 20px;
+    }
     .toast {
-      position: fixed; bottom: 1.25rem; right: 1.25rem;
-      background: #1e293b; border: 1px solid rgba(99, 102, 241, 0.5);
-      color: #f8fafc; padding: 0.65rem 1rem; border-radius: 8px;
-      font-size: 0.84rem; display: none; z-index: 99;
+      position: fixed; bottom: 18px; right: 18px; z-index: 80;
+      background: var(--bg-elevated); border: 1px solid var(--border-strong);
+      color: var(--text); padding: 9px 14px; border-radius: 7px; font-size: 12.5px;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.3); display: none;
     }
+    .empty-state { text-align: center; padding: 28px 16px; color: var(--text-muted); }
   </style>
 </head>
 <body>
-  <aside>
+  <aside id="sidebar">
     <div>
       <div class="brand">
-        <div class="brand-icon">🛡️</div>
-        <div>
-          <div>Guardrail AI</div>
-          <div class="muted" style="font-size:0.7rem;">Enterprise PR Security</div>
+        <div class="brand-left">
+          <div class="logo-mark">G</div>
+          <div class="hide-collapsed">
+            <div>Guardrail</div>
+            <div class="muted" style="font-size:10.5px;">v0.4.0 Enterprise</div>
+          </div>
         </div>
+        <button class="icon-btn hide-collapsed" onclick="toggleSidebar()" title="Collapse sidebar" aria-label="Collapse sidebar">⇆</button>
       </div>
-      <div class="nav-item active" onclick="switchView('overview', this)">📊 Overview &amp; PR Scan</div>
-      <div class="nav-item" onclick="switchView('explorer', this)">🔍 Finding Explorer</div>
-      <div class="nav-item" onclick="switchView('evals', this)">🧪 Eval &amp; Benchmarks</div>
-      <div class="nav-item" onclick="switchView('history', this)">🗂️ Scan History</div>
-      <div class="nav-item" onclick="switchView('policies', this)">⚖️ Policy Gate</div>
-      <div class="nav-item" onclick="switchView('github', this)">🐙 GitHub PRs</div>
-      <div class="nav-item" onclick="switchView('settings', this)">⚙️ System &amp; Rules</div>
+
+      <div class="nav-group-label hide-collapsed">Workspace</div>
+      <div class="nav-item active" data-view="overview" onclick="nav('overview', this)"><span class="nav-icon">◫</span><span class="hide-collapsed">Overview</span></div>
+      <div class="nav-item" data-view="repositories" onclick="nav('repositories', this)"><span class="nav-icon">⛁</span><span class="hide-collapsed">Repositories</span></div>
+      <div class="nav-item" data-view="prs" onclick="nav('prs', this)"><span class="nav-icon">⎇</span><span class="hide-collapsed">Pull Requests</span></div>
+      <div class="nav-item" data-view="findings" onclick="nav('findings', this)"><span class="nav-icon">⚑</span><span class="hide-collapsed">Security Findings</span></div>
+      <div class="nav-item" data-view="aireviews" onclick="nav('aireviews', this)"><span class="nav-icon">✦</span><span class="hide-collapsed">AI Reviews</span></div>
+
+      <div class="nav-group-label hide-collapsed">Quality &amp; Governance</div>
+      <div class="nav-item" data-view="evals" onclick="nav('evals', this)"><span class="nav-icon">⚗</span><span class="hide-collapsed">Evaluation Center</span></div>
+      <div class="nav-item" data-view="benchmarks" onclick="nav('benchmarks', this)"><span class="nav-icon">▥</span><span class="hide-collapsed">Benchmarks</span></div>
+      <div class="nav-item" data-view="policies" onclick="nav('policies', this)"><span class="nav-icon">⚖</span><span class="hide-collapsed">Policy Management</span></div>
+      <div class="nav-item" data-view="audit" onclick="nav('audit', this)"><span class="nav-icon">▤</span><span class="hide-collapsed">Audit Logs</span></div>
+
+      <div class="nav-group-label hide-collapsed">Platform</div>
+      <div class="nav-item" data-view="integrations" onclick="nav('integrations', this)"><span class="nav-icon">⛓</span><span class="hide-collapsed">Integrations</span></div>
+      <div class="nav-item" data-view="settings" onclick="nav('settings', this)"><span class="nav-icon">⚙</span><span class="hide-collapsed">Settings</span></div>
     </div>
-    <div class="card" style="margin-bottom:0; padding:0.75rem; background:rgba(99,102,241,0.08);">
-      <div style="font-size:0.78rem; font-weight:600; color:#c7d2fe;">Production Ready</div>
-      <div class="muted" style="font-size:0.72rem; margin-top:0.2rem;">FastAPI v1 + SQLite + Validator</div>
+
+    <div class="card hide-collapsed" style="margin-bottom:0; padding:10px; background:var(--bg-subtle);">
+      <div style="font-size:12px; font-weight:600;" id="auth-role-badge">Role: admin</div>
+      <div class="muted" style="font-size:11px;" id="api-health-badge">API connecting...</div>
     </div>
   </aside>
 
-  <main>
+  <div class="shell">
     <header>
-      <div style="font-weight:600; font-size:0.95rem;" id="page-title">Overview &amp; Pull Request Analysis</div>
-      <div class="status-pill" id="api-status">● Connecting...</div>
+      <div class="breadcrumbs">
+        <button class="icon-btn" onclick="document.getElementById('sidebar').classList.toggle('mobile-open')" aria-label="Menu">☰</button>
+        <span>Guardrail</span> / <strong id="crumb-title">Overview</strong>
+      </div>
+      <div class="topbar-right">
+        <input type="text" class="search-box" id="global-search" placeholder="Search findings or PRs... (/)" onkeydown="if(event.key==='Enter') runGlobalSearch()" />
+        <button class="icon-btn" onclick="toggleTheme()" title="Toggle dark/light theme">◐ Theme</button>
+        <button class="icon-btn" onclick="openModal('auth-modal')" title="API Key / Sign In">🔑 Auth</button>
+        <button class="icon-btn" onclick="openNotifications()" title="Recent Alerts">🔔 <span id="notif-count">0</span></button>
+      </div>
     </header>
 
     <div class="content">
-      <!-- OVERVIEW & PR SCAN -->
+      <!-- 1. OVERVIEW -->
       <div id="view-overview" class="view active">
-        <div class="card" style="background:linear-gradient(135deg, rgba(99,102,241,0.12), rgba(56,189,248,0.05)); border-color:rgba(99,102,241,0.28); display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.8rem;">
+        <div id="onboarding-banner" class="card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
           <div>
-            <div style="font-weight:700; font-size:0.94rem;">Quick Start — Inspect Any Pull Request Diff</div>
-            <div class="muted">1. Load a sample or paste a <code>git diff</code> &nbsp;→&nbsp; 2. Run Guardrail Analysis &nbsp;→&nbsp; 3. Review validated evidence &amp; policy gate.</div>
+            <div style="font-weight:600; font-size:14px;">Welcome to Guardrail AI — PR Security &amp; Evaluation Gate</div>
+            <div class="muted">Inspect unified diffs with deterministic rules + validated AI review, enforce CI policies, and benchmark accuracy.</div>
           </div>
-          <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
-            <button class="ghost" onclick="loadSample('vuln')">Secrets &amp; TLS</button>
-            <button class="ghost" onclick="loadSample('sqli')">SQLi &amp; Command</button>
-            <button class="ghost" onclick="loadSample('auth')">Auth (No Tests)</button>
-            <button class="ghost" onclick="loadSample('clean')">Clean PR</button>
+          <div style="display:flex; gap:8px;">
+            <button class="primary" onclick="nav('prs', document.querySelector('[data-view=prs]'))">Analyze a PR Diff</button>
+            <button class="secondary" onclick="document.getElementById('onboarding-banner').style.display='none'">Dismiss</button>
           </div>
         </div>
 
         <div class="kpis">
-          <div class="kpi"><div class="kpi-label">Total Scans</div><div class="kpi-val" id="kpi-scans">0</div></div>
-          <div class="kpi"><div class="kpi-label">Policy Pass Rate</div><div class="kpi-val" id="kpi-pass">—</div></div>
-          <div class="kpi"><div class="kpi-label">Eval F1 Score</div><div class="kpi-val" id="kpi-f1">—</div></div>
-          <div class="kpi"><div class="kpi-label">Policy Blocks</div><div class="kpi-val" id="kpi-blocks">0</div></div>
+          <div class="kpi"><div class="kpi-label">Repositories</div><div class="kpi-val" id="ov-repos">0</div></div>
+          <div class="kpi"><div class="kpi-label">PRs Reviewed</div><div class="kpi-val" id="ov-prs">0</div></div>
+          <div class="kpi"><div class="kpi-label">Security Findings</div><div class="kpi-val" id="ov-findings">0</div><div class="kpi-sub" id="ov-crit">0 critical</div></div>
+          <div class="kpi"><div class="kpi-label">Blocked PRs</div><div class="kpi-val" id="ov-blocked">0</div></div>
+          <div class="kpi"><div class="kpi-label">AI Success Rate</div><div class="kpi-val" id="ov-ai-rate">100%</div></div>
+          <div class="kpi"><div class="kpi-label">Avg Latency / Cost</div><div class="kpi-val" id="ov-lat">0 ms</div><div class="kpi-sub" id="ov-cost">$0.0000</div></div>
         </div>
 
         <div class="grid-2">
           <div class="card">
-            <div class="card-header"><span class="card-title">Pull Request Diff Analyzer</span></div>
-            <div class="row">
-              <input type="text" id="pr-title" value="feat: external payments client" style="flex:1;" />
-              <select id="fail-on-risk">
-                <option value="high">Gate: Block High+</option>
-                <option value="medium">Gate: Block Medium+</option>
-                <option value="critical">Gate: Block Critical</option>
-                <option value="never">Gate: Advisory Only</option>
-              </select>
-              <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.84rem;">
-                <input type="checkbox" id="use-ai-mock" checked /> AI Review (Mock)
-              </label>
-            </div>
-            <textarea id="diff-input" placeholder="Paste unified git diff..."></textarea>
-            <button id="analyze-btn" onclick="runAnalysis()">Run Guardrail Analysis</button>
+            <div class="card-header"><span class="card-title">Finding Severity Distribution</span></div>
+            <div id="ov-sev-chart"></div>
           </div>
-
           <div class="card">
-            <div class="card-header">
-              <span class="card-title">Quality Gate Report</span>
-              <div style="display:flex; gap:0.4rem; align-items:center;">
-                <button class="ghost" style="padding:0.25rem 0.55rem; font-size:0.74rem;" onclick="copyMarkdown()">Copy MD</button>
-                <button class="ghost" style="padding:0.25rem 0.55rem; font-size:0.74rem;" onclick="downloadJSON()">JSON</button>
-                <span class="pill" id="res-policy">READY</span>
-                <span class="pill" id="res-risk">—</span>
-              </div>
-            </div>
-            <div class="muted" id="res-stats" style="margin-bottom:0.8rem;">Run an analysis to inspect findings.</div>
-            <div id="sev-bars" style="margin-bottom:0.9rem;"></div>
-            <table>
-              <thead><tr><th>Severity</th><th>Rule / CWE</th><th>Location</th><th>Message</th></tr></thead>
-              <tbody id="findings-body"><tr><td colspan="4" class="muted">No findings yet.</td></tr></tbody>
-            </table>
+            <div class="card-header"><span class="card-title">Policy Decision Distribution</span></div>
+            <div id="ov-pol-chart"></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><span class="card-title">Repository Risk Ranking</span></div>
+            <table><thead><tr><th>Repository</th><th>Risk</th><th>Reviews</th></tr></thead><tbody id="ov-repo-table"></tbody></table>
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Recent Pull Request Reviews</span></div>
+            <table><thead><tr><th>PR</th><th>Risk</th><th>Policy</th><th>Findings</th></tr></thead><tbody id="ov-recent-table"></tbody></table>
           </div>
         </div>
       </div>
 
-      <!-- FINDING EXPLORER -->
-      <div id="view-explorer" class="view">
+      <!-- 2. REPOSITORIES -->
+      <div id="view-repositories" class="view">
         <div class="card">
           <div class="card-header">
-            <span class="card-title">Finding Explorer</span>
+            <span class="card-title">Connected Repositories</span>
             <div class="row" style="margin-bottom:0;">
-              <input type="text" id="filter-search" placeholder="Search rule, file, message..." oninput="renderExplorer()" />
-              <select id="filter-sev" onchange="renderExplorer()">
-                <option value="">All Severities</option>
-                <option value="critical">Critical</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
-              </select>
+              <input type="text" id="repo-search" placeholder="Filter repos..." oninput="loadRepositories()" />
+              <input type="text" id="new-repo-name" placeholder="owner/repo" />
+              <button class="primary" onclick="connectRepo()">Connect Repo</button>
             </div>
           </div>
           <table>
-            <thead><tr><th>Severity</th><th>Status</th><th>Rule</th><th>File:Line</th><th>Evidence &amp; Remediation</th></tr></thead>
-            <tbody id="explorer-body"><tr><td colspan="5" class="muted">Run a scan to explore findings.</td></tr></tbody>
+            <thead><tr><th>Repository</th><th>Branch</th><th>Last Commit</th><th>Risk</th><th>Status</th><th>Reviews</th></tr></thead>
+            <tbody id="repos-tbody"></tbody>
           </table>
         </div>
       </div>
 
-      <!-- EVALUATIONS & MODEL COMPARISON -->
+      <!-- 3. PULL REQUEST REVIEW CENTER -->
+      <div id="view-prs" class="view">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Submit Diff for Guardrail Review</span>
+            <div class="row" style="margin-bottom:0;">
+              <button class="secondary" onclick="loadSample('vuln')">Secrets &amp; TLS</button>
+              <button class="secondary" onclick="loadSample('sqli')">SQLi &amp; Command</button>
+              <button class="secondary" onclick="loadSample('clean')">Clean PR</button>
+            </div>
+          </div>
+          <div class="row">
+            <input type="text" id="pr-repo" value="acme/payments-service" style="width:200px;" placeholder="owner/repo" />
+            <input type="text" id="pr-title" value="feat: external payment gateway" style="flex:1;" placeholder="PR Title" />
+            <select id="pr-gate">
+              <option value="high">Block: High+</option>
+              <option value="medium">Block: Medium+</option>
+              <option value="critical">Block: Critical</option>
+              <option value="never">Advisory Only</option>
+            </select>
+            <label style="display:flex; align-items:center; gap:5px; font-size:12.5px;">
+              <input type="checkbox" id="pr-ai-mock" checked /> AI Review (Mock)
+            </label>
+          </div>
+          <textarea id="pr-diff" placeholder="Paste unified git diff..."></textarea>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button class="primary" id="pr-run-btn" onclick="runPRAnalysis()">Run Review Pipeline</button>
+            <button class="secondary" onclick="exportCurrent('md')">Export Markdown</button>
+            <button class="secondary" onclick="exportCurrent('json')">Export JSON</button>
+          </div>
+        </div>
+
+        <div class="card" id="pr-review-workspace" style="display:none;">
+          <div class="card-header">
+            <div>
+              <span class="card-title" id="pr-res-title">Review Result</span>
+              <div class="muted" id="pr-res-meta"></div>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <span class="pill" id="pr-res-policy"></span>
+              <span class="pill" id="pr-res-risk"></span>
+            </div>
+          </div>
+
+          <div class="row">
+            <select id="pr-f-sev" onchange="renderPRDiffView()"><option value="">All Severities</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
+            <select id="pr-f-src" onchange="renderPRDiffView()"><option value="">All Sources</option><option value="deterministic">Deterministic</option><option value="ai">AI</option></select>
+            <select id="pr-f-val" onchange="renderPRDiffView()"><option value="">All Validation</option><option value="validated">Validated</option><option value="potential">Potential</option></select>
+          </div>
+
+          <div class="grid-pr">
+            <div>
+              <div class="muted" style="margin-bottom:6px; font-weight:600;">Changed Files</div>
+              <div id="pr-file-list"></div>
+            </div>
+            <div class="diff-viewer" id="pr-diff-viewer"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4. SECURITY FINDINGS EXPLORER -->
+      <div id="view-findings" class="view">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Security Findings Explorer</span>
+            <div class="row" style="margin-bottom:0;">
+              <input type="text" id="fx-search" placeholder="Search rule, file, CWE..." oninput="loadFindings()" />
+              <select id="fx-sev" onchange="loadFindings()"><option value="">Severity: All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option></select>
+              <select id="fx-triage" onchange="loadFindings()"><option value="">Triage: All</option><option value="open">Open</option><option value="acknowledged">Acknowledged</option><option value="resolved">Resolved</option><option value="false_positive">False Positive</option></select>
+              <button class="secondary" onclick="exportFindingsJSON()">Export JSON</button>
+            </div>
+          </div>
+          <table>
+            <thead><tr><th>Severity</th><th>Rule / CWE</th><th>Location</th><th>Source / Val</th><th>Triage</th><th>Actions</th></tr></thead>
+            <tbody id="fx-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 5. AI REVIEWS -->
+      <div id="view-aireviews" class="view">
+        <div class="card">
+          <div class="card-header"><span class="card-title">AI Review Execution &amp; Validation Telemetry</span></div>
+          <table>
+            <thead><tr><th>Scan</th><th>Model &amp; Prompt</th><th>AI Status</th><th>Duration / Tokens / Cost</th><th>Findings (Det / AI)</th><th>Truncation</th></tr></thead>
+            <tbody id="ai-reviews-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 6. EVALUATION CENTER -->
       <div id="view-evals" class="view">
         <div class="card">
           <div class="card-header">
             <div>
-              <div class="card-title">Evaluation Runner (Dataset v1.1.0)</div>
-              <div class="muted">Reproducible Precision, Recall, F1, Localization, and Per-Rule benchmarking.</div>
+              <div class="card-title">Evaluation Center</div>
+              <div class="muted">Run reproducible benchmarks across deterministic and AI review modes.</div>
             </div>
-            <button onclick="runEval()">Run Benchmark Suite</button>
+            <div class="row" style="margin-bottom:0;">
+              <select id="eval-dataset"></select>
+              <select id="eval-mode">
+                <option value="deterministic">Mode: Deterministic</option>
+                <option value="ai">Mode: AI (Mock Provider)</option>
+              </select>
+              <button class="primary" onclick="runBenchmark()">Run Evaluation</button>
+            </div>
           </div>
-          <div id="eval-metrics-grid" class="kpis" style="margin-top:0.8rem;"></div>
+          <div class="kpis" id="eval-kpis" style="margin-top:10px;"></div>
+          <div class="grid-2" style="margin-top:10px;">
+            <div>
+              <div class="card-title" style="margin-bottom:8px;">Per-Category Breakdown</div>
+              <table><thead><tr><th>Category</th><th>Cases</th><th>TP</th><th>FP</th><th>FN</th></tr></thead><tbody id="eval-cat-body"></tbody></table>
+            </div>
+            <div>
+              <div class="card-title" style="margin-bottom:8px;">Case Outcomes</div>
+              <table><thead><tr><th>Case ID</th><th>Category</th><th>Expected / Actual</th><th>Status</th></tr></thead><tbody id="eval-cases-body"></tbody></table>
+            </div>
+          </div>
         </div>
+      </div>
+
+      <!-- 7. BENCHMARKS -->
+      <div id="view-benchmarks" class="view">
         <div class="card">
-          <div class="card-header"><span class="card-title">Model &amp; Version Comparison History</span></div>
+          <div class="card-header"><span class="card-title">Historical Benchmarks &amp; Model Comparison</span></div>
           <table>
-            <thead><tr><th>ID</th><th>Dataset</th><th>Model</th><th>Precision</th><th>Recall</th><th>F1</th><th>FPR</th><th>Timestamp</th></tr></thead>
-            <tbody id="eval-history-body"></tbody>
+            <thead><tr><th>Run</th><th>Dataset</th><th>Mode / Model</th><th>Prompt</th><th>Precision</th><th>Recall</th><th>F1</th><th>FPR</th><th>Timestamp</th></tr></thead>
+            <tbody id="bench-tbody"></tbody>
           </table>
         </div>
       </div>
 
-      <!-- SCAN HISTORY -->
-      <div id="view-history" class="view">
+      <!-- 8. POLICY MANAGEMENT -->
+      <div id="view-policies" class="view">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><span class="card-title">Enterprise Policy Editor</span></div>
+            <div class="row">
+              <label style="flex:1;">Version <input type="text" id="pol-ver" value="1.1.0" style="width:100%;" /></label>
+              <label style="flex:1;">Fail on Risk
+                <select id="pol-risk" style="width:100%;"><option value="high">High</option><option value="medium">Medium</option><option value="critical">Critical</option><option value="never">Never</option></select>
+              </label>
+            </div>
+            <div class="row">
+              <label style="flex:1;">Max Critical <input type="number" id="pol-crit" value="0" min="0" style="width:100%;" /></label>
+              <label style="flex:1;">Max High <input type="number" id="pol-high" value="0" min="0" style="width:100%;" /></label>
+              <label style="flex:1;">Max Medium <input type="number" id="pol-med" value="5" min="0" style="width:100%;" /></label>
+            </div>
+            <div class="row">
+              <label style="flex:1;">Min Confidence <input type="number" id="pol-conf" value="0.3" step="0.05" min="0" max="1" style="width:100%;" /></label>
+              <label style="flex:1;">Blocked CWEs (comma-sep) <input type="text" id="pol-cwes" placeholder="CWE-78,CWE-89" style="width:100%;" /></label>
+            </div>
+            <div class="row">
+              <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" id="pol-ev" checked /> Require Evidence</label>
+              <label style="display:flex; align-items:center; gap:6px;"><input type="checkbox" id="pol-ai-err" checked /> Fail Closed on AI Error</label>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button class="primary" onclick="savePolicy()">Save Policy</button>
+              <button class="secondary" onclick="previewPolicy()">Preview Impact</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><span class="card-title">Live Policy Preview</span></div>
+            <div id="pol-preview-body" class="muted">Click "Preview Impact" to test this policy against standard severity scenarios.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 9. AUDIT LOGS -->
+      <div id="view-audit" class="view">
         <div class="card">
           <div class="card-header">
-            <span class="card-title">Persisted Scan History</span>
-            <button class="ghost" onclick="loadHistory()">Refresh</button>
+            <span class="card-title">Security &amp; Compliance Audit Trail</span>
+            <input type="text" id="audit-search" placeholder="Search actor, action, resource..." oninput="loadAuditLogs()" />
           </div>
           <table>
-            <thead><tr><th>ID</th><th>Title</th><th>Risk</th><th>Policy</th><th>Findings</th><th>Timestamp</th></tr></thead>
-            <tbody id="history-table"></tbody>
+            <thead><tr><th>ID</th><th>Actor</th><th>Action</th><th>Resource</th><th>Detail</th><th>Timestamp</th></tr></thead>
+            <tbody id="audit-tbody"></tbody>
           </table>
         </div>
       </div>
 
-      <!-- POLICY CONFIGURATION -->
-      <div id="view-policies" class="view">
-        <div class="card" style="max-width:640px;">
-          <div class="card-header"><span class="card-title">Enterprise Policy Gate Configuration</span></div>
-          <div class="row">
-            <label style="flex:1;">Max Critical <input type="number" id="pol-crit" value="0" min="0" style="width:100%;" /></label>
-            <label style="flex:1;">Max High <input type="number" id="pol-high" value="0" min="0" style="width:100%;" /></label>
-            <label style="flex:1;">Max Medium <input type="number" id="pol-med" value="5" min="0" style="width:100%;" /></label>
+      <!-- 10. INTEGRATIONS -->
+      <div id="view-integrations" class="view">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><span class="card-title">GitHub Pull Request Reviewer</span></div>
+            <div class="row">
+              <input type="text" id="gh-repo" placeholder="owner/repository" style="flex:2;" />
+              <input type="number" id="gh-pr" placeholder="PR #" min="1" style="flex:1;" />
+            </div>
+            <div class="row">
+              <button class="secondary" onclick="listGitHubPRs()">List Open PRs</button>
+              <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" id="gh-ai" /> AI Review</label>
+              <label style="display:flex; align-items:center; gap:5px;"><input type="checkbox" id="gh-pub" /> Publish Comment</label>
+              <button class="primary" onclick="runGitHubPR()">Analyze PR</button>
+            </div>
+            <div id="gh-prs-list" class="muted" style="margin-top:8px;"></div>
+            <pre id="gh-out" style="margin-top:10px; background:var(--bg-subtle); padding:10px; border-radius:6px; font-size:11.5px; overflow:auto; display:none;"></pre>
           </div>
-          <div class="row">
-            <label style="flex:1;">Fail on Risk
-              <select id="pol-risk" style="width:100%;">
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="critical">Critical</option>
-                <option value="never">Never</option>
-              </select>
-            </label>
-            <label style="display:flex; align-items:center; gap:0.4rem; margin-top:1rem;">
-              <input type="checkbox" id="pol-ai-err" checked /> Fail Closed on AI Error
-            </label>
+          <div class="card">
+            <div class="card-header"><span class="card-title">GitHub Actions Integration</span></div>
+            <pre style="background:var(--bg-subtle); padding:10px; border-radius:6px; font-size:11.5px; overflow:auto;">- name: Run Guardrail PR Gate
+  run: |
+    pip install -r requirements.txt
+    git diff origin/${{ github.base_ref }}...HEAD > pr.diff
+    python -m guardrail analyze --diff pr.diff --format markdown --enforce-policy > report.md</pre>
           </div>
-          <button onclick="savePolicy()">Save Policy</button>
         </div>
       </div>
 
-      <!-- GITHUB INTEGRATION -->
-      <div id="view-github" class="view">
-        <div class="card" style="max-width:680px;">
-          <div class="card-header"><span class="card-title">GitHub Pull Request Reviewer</span></div>
-          <div class="muted" style="margin-bottom:0.8rem;">Fetch a live GitHub PR diff, run Guardrail analysis, and optionally post an idempotent review comment.</div>
-          <div class="row">
-            <input type="text" id="gh-repo" placeholder="owner/repository" style="flex:2;" />
-            <input type="number" id="gh-pr" placeholder="PR #" min="1" style="flex:1;" />
-            <label style="display:flex; align-items:center; gap:0.35rem; font-size:0.84rem;">
-              <input type="checkbox" id="gh-publish" /> Publish Comment
-            </label>
-          </div>
-          <button onclick="runGitHubReview()">Review GitHub PR</button>
-          <pre id="gh-output" style="margin-top:1rem; background:var(--surface-2); padding:0.8rem; border-radius:8px; font-size:0.78rem; overflow:auto; display:none;"></pre>
-        </div>
-      </div>
-
-      <!-- SYSTEM SETTINGS & RULES -->
+      <!-- 11. SETTINGS -->
       <div id="view-settings" class="view">
         <div class="grid-2">
           <div class="card">
-            <div class="card-header"><span class="card-title">System &amp; Provider Status</span></div>
-            <pre id="sys-status" style="font-size:0.8rem; color:var(--muted);"></pre>
+            <div class="card-header"><span class="card-title">Provider &amp; Security Configuration</span></div>
+            <pre id="set-provider" style="font-size:12px; color:var(--text-secondary);"></pre>
           </div>
           <div class="card">
-            <div class="card-header"><span class="card-title">Observability Telemetry</span></div>
-            <pre id="sys-metrics" style="font-size:0.8rem; color:var(--muted);"></pre>
+            <div class="card-header">
+              <span class="card-title">API Keys &amp; RBAC</span>
+              <div class="row" style="margin-bottom:0;">
+                <input type="text" id="key-name" placeholder="Key name" style="width:130px;" />
+                <select id="key-role"><option value="reviewer">reviewer</option><option value="viewer">viewer</option><option value="admin">admin</option></select>
+                <button class="primary" onclick="createApiKey()">Create Key</button>
+              </div>
+            </div>
+            <div id="new-key-banner" class="muted" style="margin-bottom:8px;"></div>
+            <table><thead><tr><th>Name</th><th>Prefix</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody id="keys-tbody"></tbody></table>
           </div>
         </div>
         <div class="card">
           <div class="card-header"><span class="card-title">Deterministic Security Rules</span></div>
-          <table>
-            <thead><tr><th>Rule ID</th><th>Severity</th><th>CWE</th><th>Languages</th><th>Description</th></tr></thead>
-            <tbody id="rules-body"></tbody>
-          </table>
+          <table><thead><tr><th>Rule</th><th>Severity</th><th>CWE</th><th>Languages</th><th>Description</th></tr></thead><tbody id="rules-tbody"></tbody></table>
         </div>
       </div>
     </div>
-  </main>
+  </div>
+
+  <!-- AUTH MODAL -->
+  <div id="auth-modal" class="modal-backdrop" onclick="if(event.target===this) closeModal('auth-modal')">
+    <div class="modal">
+      <div class="card-header"><span class="card-title">Authenticate Session (API Key)</span><button class="icon-btn" onclick="closeModal('auth-modal')">✕</button></div>
+      <p class="muted" style="margin-bottom:10px;">Enter an API key if authentication is enforced in non-development mode. Stored only in browser sessionStorage.</p>
+      <input type="password" id="auth-key-input" placeholder="grd_... or configured API key" style="width:100%; margin-bottom:12px;" />
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button class="secondary" onclick="clearAuthKey()">Clear Key</button>
+        <button class="primary" onclick="saveAuthKey()">Save &amp; Verify</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- FINDING DETAIL MODAL -->
+  <div id="finding-modal" class="modal-backdrop" onclick="if(event.target===this) closeModal('finding-modal')">
+    <div class="modal">
+      <div class="card-header"><span class="card-title" id="fm-title">Finding Detail</span><button class="icon-btn" onclick="closeModal('finding-modal')">✕</button></div>
+      <div id="fm-body" style="font-size:13px;"></div>
+    </div>
+  </div>
 
   <div id="toast" class="toast"></div>
 
   <script>
     const SAMPLES = {
       vuln: {
-        title: 'feat: external payments client',
+        title: 'feat: external payment client',
         diff: `diff --git a/app/payments.py b/app/payments.py\n--- a/app/payments.py\n+++ b/app/payments.py\n@@ -1,2 +1,5 @@\n import requests\n+STRIPE_API_KEY = "sk_live_51NexampleSecretKey999"\n+def charge(amount):\n+    return requests.post("https://api.stripe.com/v1/charges", verify=False)\n`
       },
       sqli: {
-        title: 'feat: admin search & export',
+        title: 'feat: admin search & log export',
         diff: `diff --git a/app/admin.py b/app/admin.py\n--- a/app/admin.py\n+++ b/app/admin.py\n@@ -1,2 +1,6 @@\n import subprocess\n+def find_user(cursor, email):\n+    cursor.execute(f"SELECT * FROM users WHERE email = '{email}'")\n+def export_logs(path):\n+    subprocess.run(f"tar -czf logs.tar.gz {path}", shell=True)\n`
-      },
-      auth: {
-        title: 'fix: org delete permission check',
-        diff: `diff --git a/app/auth/permissions.py b/app/auth/permissions.py\n--- a/app/auth/permissions.py\n+++ b/app/auth/permissions.py\n@@ -1,2 +1,4 @@\n def can_delete_org(user):\n+    # TODO: double check tenant isolation\n+    return user.role in ("owner", "admin")\n`
       },
       clean: {
         title: 'refactor: currency formatting helper',
-        diff: `diff --git a/app/formatting.py b/app/formatting.py\n--- a/app/formatting.py\n+++ b/app/formatting.py\n@@ -1,2 +1,4 @@\n+def format_currency(amount: float) -> str:\n+    return f"$${amount:,.2f}"\n`.replace('$$', '$')
+        diff: 'diff --git a/app/formatting.py b/app/formatting.py\n--- a/app/formatting.py\n+++ b/app/formatting.py\n@@ -1,2 +1,3 @@\n+def format_currency(amount: float) -> str:\n+    return f"${amount:,.2f}"\n'
       }
     };
-    let lastResult = null;
+
+    let currentPRResult = null;
+    let currentDiffText = '';
+    let selectedFile = null;
+    let cachedFindings = [];
 
     function toast(msg) {
       const el = document.getElementById('toast');
       el.textContent = msg;
       el.style.display = 'block';
-      clearTimeout(window._toastTimer);
-      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 2400);
+      clearTimeout(window._t);
+      window._t = setTimeout(() => { el.style.display = 'none'; }, 2600);
     }
 
-    function switchView(name, el) {
+    function apiHeaders() {
+      const h = { 'Content-Type': 'application/json' };
+      const k = sessionStorage.getItem('guardrail_api_key');
+      if (k) h['X-API-Key'] = k;
+      return h;
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const res = await fetch(url, { ...opts, headers: { ...apiHeaders(), ...(opts.headers || {}) } });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function toggleTheme() {
+      const cur = document.documentElement.getAttribute('data-theme');
+      const next = cur === 'dark' ? 'light' : 'dark';
+      document.documentElement.setAttribute('data-theme', next);
+      localStorage.setItem('guardrail_theme', next);
+    }
+
+    function toggleSidebar() {
+      document.getElementById('sidebar').classList.toggle('collapsed');
+    }
+
+    function openModal(id) { document.getElementById(id).classList.add('open'); }
+    function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+    function saveAuthKey() {
+      const val = document.getElementById('auth-key-input').value.trim();
+      if (val) sessionStorage.setItem('guardrail_api_key', val);
+      closeModal('auth-modal');
+      refreshAuthAndHealth();
+      toast('API key updated');
+    }
+
+    function clearAuthKey() {
+      sessionStorage.removeItem('guardrail_api_key');
+      document.getElementById('auth-key-input').value = '';
+      closeModal('auth-modal');
+      refreshAuthAndHealth();
+      toast('API key cleared');
+    }
+
+    function nav(view, el) {
       document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
       document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
-      document.getElementById(`view-${name}`).classList.add('active');
+      document.getElementById(`view-${view}`).classList.add('active');
       if (el) el.classList.add('active');
+      document.getElementById('sidebar').classList.remove('mobile-open');
       const titles = {
-        overview: 'Overview & Pull Request Analysis',
-        explorer: 'Finding Explorer',
-        evals: 'Evaluation Benchmarks & Model Comparison',
-        history: 'Persisted Scan History',
-        policies: 'Enterprise Policy Gate',
-        github: 'GitHub Pull Request Integration',
-        settings: 'System Settings, Telemetry & Rules'
+        overview: 'Overview', repositories: 'Repositories', prs: 'Pull Request Review Center',
+        findings: 'Security Findings Explorer', aireviews: 'AI Review Center',
+        evals: 'Evaluation Center', benchmarks: 'Benchmarks', policies: 'Policy Management',
+        audit: 'Audit Logs', integrations: 'Integrations', settings: 'Settings'
       };
-      document.getElementById('page-title').textContent = titles[name] || 'Guardrail AI';
-      if (name === 'settings') loadSystemInfo();
-      if (name === 'evals') loadEvalHistory();
-      if (name === 'policies') loadPolicy();
+      document.getElementById('crumb-title').textContent = titles[view] || view;
+      if (view === 'overview') loadOverview();
+      if (view === 'repositories') loadRepositories();
+      if (view === 'findings') loadFindings();
+      if (view === 'aireviews') loadAIReviews();
+      if (view === 'evals') loadDatasets();
+      if (view === 'benchmarks') loadBenchmarks();
+      if (view === 'policies') loadPolicy();
+      if (view === 'audit') loadAuditLogs();
+      if (view === 'settings') loadSettings();
+    }
+
+    async function refreshAuthAndHealth() {
+      try {
+        const h = await apiFetch('/api/v1/health');
+        document.getElementById('api-health-badge').textContent = `API v${h.version} online`;
+      } catch {
+        document.getElementById('api-health-badge').textContent = 'API offline';
+      }
+      try {
+        const me = await apiFetch('/api/v1/auth/me');
+        document.getElementById('auth-role-badge').textContent = `Role: ${me.role}${me.dev_mode ? ' (dev)' : ''}`;
+      } catch {
+        document.getElementById('auth-role-badge').textContent = 'Auth required';
+      }
+    }
+
+    function renderBarChart(containerId, counts, colors) {
+      const total = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
+      document.getElementById(containerId).innerHTML = Object.entries(counts).map(([k, v]) => `
+        <div class="bar-row">
+          <div class="bar-head"><span>${k.toUpperCase()}</span><span>${v}</span></div>
+          <div class="bar-track"><div class="bar-fill" style="width:${Math.round((v / total) * 100)}%; background:${colors[k] || 'var(--accent)'};"></div></div>
+        </div>
+      `).join('');
+    }
+
+    async function loadOverview() {
+      try {
+        const s = await apiFetch('/api/v1/dashboard/stats');
+        document.getElementById('ov-repos').textContent = s.total_repositories;
+        document.getElementById('ov-prs').textContent = s.pull_requests_reviewed;
+        document.getElementById('ov-findings').textContent = s.total_findings;
+        document.getElementById('ov-crit').textContent = `${s.critical_findings} critical`;
+        document.getElementById('ov-blocked').textContent = s.blocked_pull_requests;
+        document.getElementById('ov-ai-rate').textContent = `${Math.round(s.ai_success_rate * 100)}%`;
+        document.getElementById('ov-lat').textContent = `${s.avg_review_latency_ms} ms`;
+        document.getElementById('ov-cost').textContent = `$${Number(s.estimated_ai_cost_usd).toFixed(4)} est.`;
+        document.getElementById('notif-count').textContent = s.blocked_pull_requests;
+
+        renderBarChart('ov-sev-chart', s.severity_distribution, {
+          critical: 'var(--fail)', high: '#f97316', medium: 'var(--warn)', low: 'var(--pass)'
+        });
+        renderBarChart('ov-pol-chart', s.policy_distribution, {
+          PASS: 'var(--pass)', WARN: 'var(--warn)', BLOCK: 'var(--fail)', ERROR: '#991b1b'
+        });
+
+        document.getElementById('ov-repo-table').innerHTML = (s.repositories || []).map(r => `
+          <tr><td><strong>${r.name}</strong></td><td><span class="pill pill-${r.risk_score}">${r.risk_score}</span></td><td>${r.review_count || 0}</td></tr>
+        `).join('') || '<tr><td colspan="3" class="muted">No repositories scanned yet.</td></tr>';
+
+        document.getElementById('ov-recent-table').innerHTML = (s.recent_reviews || []).map(r => `
+          <tr style="cursor:pointer;" onclick="openStoredReview(${r.id})">
+            <td><strong>${r.title}</strong><div class="muted">${r.repo_name}</div></td>
+            <td><span class="pill pill-${r.risk}">${r.risk}</span></td>
+            <td><span class="pill pill-${r.policy_status}">${r.policy_status}</span></td>
+            <td>${r.findings.length}</td>
+          </tr>
+        `).join('') || '<tr><td colspan="4" class="muted">No pull requests reviewed yet.</td></tr>';
+      } catch (e) { toast(e.message); }
+    }
+
+    async function openStoredReview(id) {
+      try {
+        const data = await apiFetch(`/api/v1/analyses/${id}`);
+        currentPRResult = data;
+        currentDiffText = data.diff_text || '';
+        nav('prs', document.querySelector('[data-view=prs]'));
+        renderPRReviewWorkspace();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function loadRepositories() {
+      const q = document.getElementById('repo-search').value;
+      const d = await apiFetch(`/api/v1/repositories${q ? '?search=' + encodeURIComponent(q) : ''}`);
+      document.getElementById('repos-tbody').innerHTML = (d.items || []).map(r => `
+        <tr>
+          <td><strong>${r.name}</strong></td>
+          <td><code>${r.default_branch}</code></td>
+          <td><code>${(r.last_commit_sha || '-').slice(0, 8)}</code></td>
+          <td><span class="pill pill-${r.risk_score}">${r.risk_score}</span></td>
+          <td><span class="pill pill-${r.status}">${r.status}</span></td>
+          <td>${r.review_count || 0}</td>
+        </tr>
+      `).join('') || '<tr><td colspan="6" class="muted">No connected repositories.</td></tr>';
+    }
+
+    async function connectRepo() {
+      const name = document.getElementById('new-repo-name').value.trim();
+      if (!name) return toast('Enter owner/repo');
+      try {
+        await apiFetch('/api/v1/repositories', { method: 'POST', body: JSON.stringify({ name }) });
+        document.getElementById('new-repo-name').value = '';
+        loadRepositories();
+        toast(`Connected ${name}`);
+      } catch (e) { toast(e.message); }
     }
 
     function loadSample(kind) {
       const s = SAMPLES[kind] || SAMPLES.vuln;
-      document.getElementById('diff-input').value = s.diff;
+      document.getElementById('pr-diff').value = s.diff;
       document.getElementById('pr-title').value = s.title;
-      toast(`Loaded "${s.title}"`);
+      toast(`Loaded sample: ${s.title}`);
     }
 
-    async function checkHealth() {
+    async function runPRAnalysis() {
+      const diff = document.getElementById('pr-diff').value;
+      if (!diff.trim()) return toast('Paste a git diff first');
+      const btn = document.getElementById('pr-run-btn');
+      btn.disabled = true; btn.textContent = 'Running...';
       try {
-        const res = await fetch('/api/v1/health');
-        const d = await res.json();
-        document.getElementById('api-status').textContent = `● API v${d.version} Online`;
-      } catch {
-        document.getElementById('api-status').textContent = '○ API Offline';
-      }
-    }
-
-    function renderResult(data) {
-      lastResult = data;
-      const status = data.policy ? data.policy.status : data.policy_status;
-      const pol = document.getElementById('res-policy');
-      pol.textContent = `Policy: ${status}`;
-      pol.className = `pill pill-${status}`;
-      const risk = document.getElementById('res-risk');
-      risk.textContent = `Risk: ${data.risk}`;
-      risk.className = `pill pill-${data.risk}`;
-      document.getElementById('res-stats').textContent =
-        `Files: ${data.files_changed} | Added: +${data.lines_added} | Removed: -${data.lines_removed}`;
-
-      const tbody = document.getElementById('findings-body');
-      const findings = data.findings || [];
-      if (!findings.length) {
-        tbody.innerHTML = '<tr><td colspan="4" class="muted">No security or quality issues detected.</td></tr>';
-      } else {
-        tbody.innerHTML = findings.map(f => `
-          <tr>
-            <td><span class="pill pill-${f.severity}">${f.severity}</span></td>
-            <td><code>${f.rule}</code>${f.cwe ? `<div class="muted">${f.cwe}</div>` : ''}</td>
-            <td><code>${f.file}${f.line ? ':' + f.line : ''}</code></td>
-            <td>${f.message}</td>
-          </tr>
-        `).join('');
-      }
-      renderExplorer();
-    }
-
-    function renderExplorer() {
-      const tbody = document.getElementById('explorer-body');
-      const findings = (lastResult && lastResult.findings) ? lastResult.findings : [];
-      const q = (document.getElementById('filter-search').value || '').toLowerCase();
-      const sev = document.getElementById('filter-sev').value;
-      const filtered = findings.filter(f =>
-        (!sev || f.severity === sev) &&
-        (!q || f.rule.toLowerCase().includes(q) || (f.file || '').toLowerCase().includes(q) || f.message.toLowerCase().includes(q))
-      );
-      if (!filtered.length) {
-        tbody.innerHTML = '<tr><td colspan="5" class="muted">No matching findings.</td></tr>';
-        return;
-      }
-      tbody.innerHTML = filtered.map(f => `
-        <tr>
-          <td><span class="pill pill-${f.severity}">${f.severity}</span></td>
-          <td><span class="pill pill-${f.validation_status || 'potential'}">${f.validation_status || 'potential'}</span></td>
-          <td><code>${f.rule}</code></td>
-          <td><code>${f.file}${f.line ? ':' + f.line : ''}</code></td>
-          <td><div><code>${f.evidence || '-'}</code></div><div class="muted">${f.remediation || ''}</div></td>
-        </tr>
-      `).join('');
-    }
-
-    async function runAnalysis() {
-      const diff = document.getElementById('diff-input').value;
-      if (!diff.trim()) return toast('Paste a git diff first.');
-      const btn = document.getElementById('analyze-btn');
-      btn.disabled = true;
-      btn.textContent = 'Analyzing...';
-      try {
-        const res = await fetch('/api/v1/analyze', {
+        const data = await apiFetch('/api/v1/analyze', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             title: document.getElementById('pr-title').value,
+            repo_name: document.getElementById('pr-repo').value || 'local/manual',
             diff,
-            use_ai_mock: document.getElementById('use-ai-mock').checked,
-            fail_on_risk: document.getElementById('fail-on-risk').value
+            use_ai_mock: document.getElementById('pr-ai-mock').checked,
+            fail_on_risk: document.getElementById('pr-gate').value
           })
         });
-        const data = await res.json();
-        if (!res.ok) return toast(data.detail || 'Analysis failed');
-        renderResult(data);
-        loadHistory();
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Run Guardrail Analysis';
+        currentPRResult = data;
+        currentDiffText = diff;
+        selectedFile = null;
+        renderPRReviewWorkspace();
+        toast('Review completed');
+      } catch (e) { toast(e.message); }
+      finally { btn.disabled = false; btn.textContent = 'Run Review Pipeline'; }
+    }
+
+    function parseDiffFiles(diffText) {
+      const files = [];
+      let cur = null, newLn = 0;
+      for (const line of diffText.split('\n')) {
+        if (line.startsWith('diff --git ')) {
+          const p = line.split(' ');
+          const path = (p[3] || p[2] || '').replace(/^[ab]\//, '');
+          cur = { path, lines: [] };
+          files.push(cur);
+        } else if (line.startsWith('@@ ')) {
+          const m = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line);
+          newLn = m ? Number(m[1]) : 1;
+        } else if (cur && !line.startsWith('--- ') && !line.startsWith('+++ ')) {
+          if (line.startsWith('+')) {
+            cur.lines.push({ kind: 'add', num: newLn++, text: line.slice(1) });
+          } else if (line.startsWith('-')) {
+            cur.lines.push({ kind: 'del', num: null, text: line.slice(1) });
+          } else if (line.startsWith(' ')) {
+            cur.lines.push({ kind: 'ctx', num: newLn++, text: line.slice(1) });
+          }
+        }
+      }
+      return files;
+    }
+
+    function renderPRReviewWorkspace() {
+      if (!currentPRResult) return;
+      document.getElementById('pr-review-workspace').style.display = 'block';
+      const pol = currentPRResult.policy ? currentPRResult.policy.status : currentPRResult.policy_status;
+      document.getElementById('pr-res-title').textContent = currentPRResult.title;
+      document.getElementById('pr-res-meta').textContent = `Repo: ${currentPRResult.repo_name || 'local/manual'} · Files: ${currentPRResult.files_changed} · +${currentPRResult.lines_added} / -${currentPRResult.lines_removed}`;
+      const pEl = document.getElementById('pr-res-policy'); pEl.textContent = `Policy: ${pol}`; pEl.className = `pill pill-${pol}`;
+      const rEl = document.getElementById('pr-res-risk'); rEl.textContent = `Risk: ${currentPRResult.risk}`; rEl.className = `pill pill-${currentPRResult.risk}`;
+
+      const parsedFiles = parseDiffFiles(currentDiffText);
+      if (!selectedFile && parsedFiles.length) selectedFile = parsedFiles[0].path;
+      document.getElementById('pr-file-list').innerHTML = parsedFiles.map(f => `
+        <div class="file-tab ${f.path === selectedFile ? 'active' : ''}" onclick="selectedFile='${f.path}'; renderPRDiffView();">${f.path}</div>
+      `).join('') || '<div class="muted">No files</div>';
+
+      renderPRDiffView(parsedFiles);
+    }
+
+    function renderPRDiffView(preParsed) {
+      const parsedFiles = preParsed || parseDiffFiles(currentDiffText);
+      const fileObj = parsedFiles.find(f => f.path === selectedFile) || parsedFiles[0];
+      const fSev = document.getElementById('pr-f-sev').value;
+      const fSrc = document.getElementById('pr-f-src').value;
+      const fVal = document.getElementById('pr-f-val').value;
+      const findings = (currentPRResult.findings || []).filter(f =>
+        (!fileObj || f.file === fileObj.path) &&
+        (!fSev || f.severity === fSev) && (!fSrc || f.source === fSrc) && (!fVal || f.validation_status === fVal)
+      );
+      if (!fileObj) {
+        document.getElementById('pr-diff-viewer').innerHTML = '<div class="empty-state">No diff lines to display.</div>';
+        return;
+      }
+      const html = fileObj.lines.map(ln => {
+        const prefix = ln.kind === 'add' ? '+' : ln.kind === 'del' ? '-' : ' ';
+        const matches = ln.kind === 'add' ? findings.filter(f => f.line === ln.num) : [];
+        const inlineHtml = matches.map(f => `
+          <div class="inline-finding">
+            <span class="pill pill-${f.severity}">${f.severity}</span>
+            <strong><code>${f.rule}</code></strong> ${f.cwe ? `(${f.cwe})` : ''} · <span class="pill pill-${f.validation_status}">${f.validation_status}</span>
+            <div style="margin-top:4px;">${f.message}</div>
+            <div class="muted">Remediation: ${f.remediation || '-'}</div>
+          </div>
+        `).join('');
+        return `<div class="diff-line ${ln.kind}"><span class="diff-ln">${ln.num ?? ''}</span><span>${prefix}${ln.text.replace(/</g, '&lt;')}</span></div>${inlineHtml}`;
+      }).join('');
+      document.getElementById('pr-diff-viewer').innerHTML = html;
+    }
+
+    function exportCurrent(fmt) {
+      if (!currentPRResult) return toast('Run a review first');
+      if (fmt === 'json') {
+        const blob = new Blob([JSON.stringify(currentPRResult, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'guardrail-review.json'; a.click();
+      } else {
+        const rows = (currentPRResult.findings || []).map(f => `| ${f.severity} | ${f.rule} | ${f.file}:${f.line || '-'} | ${f.message} |`).join('\n');
+        navigator.clipboard.writeText(`## Guardrail Report (${currentPRResult.risk})\n\n| Severity | Rule | Location | Message |\n|---|---|---|---|\n${rows || '| - | - | - | Clean |'}`);
+        toast('Markdown copied to clipboard');
       }
     }
 
-    function copyMarkdown() {
-      if (!lastResult) return toast('Run an analysis first.');
-      const status = lastResult.policy ? lastResult.policy.status : lastResult.policy_status;
-      const rows = (lastResult.findings || []).map(f => `| \`${f.severity}\` | \`${f.rule}\` | \`${f.file}${f.line ? ':' + f.line : ''}\` | ${f.message} |`).join('\n');
-      const md = `## Guardrail AI Report\n- **Policy:** **${status}** | **Risk:** \`${lastResult.risk}\`\n\n| Severity | Rule | Location | Message |\n|---|---|---|---|\n${rows || '| - | - | - | Clean |'}`;
-      navigator.clipboard.writeText(md).then(() => toast('Markdown report copied!'));
-    }
-
-    function downloadJSON() {
-      if (!lastResult) return toast('Run an analysis first.');
-      const blob = new Blob([JSON.stringify(lastResult, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `guardrail-report-${lastResult.id || 'latest'}.json`;
-      a.click();
-      toast('JSON report downloaded!');
-    }
-
-    async function runEval() {
-      const res = await fetch('/api/v1/evaluate', { method: 'POST' });
-      const data = await res.json();
-      const m = data.metrics;
-      document.getElementById('kpi-f1').textContent = `${(m.f1 * 100).toFixed(0)}%`;
-      const items = [
-        ['Precision', m.precision],
-        ['Recall', m.recall],
-        ['F1 Score', m.f1],
-        ['Severity Acc', m.severity_accuracy],
-        ['Localization Acc', m.localization_accuracy]
-      ];
-      document.getElementById('eval-metrics-grid').innerHTML = items.map(([label, val]) => `
-        <div class="kpi">
-          <div class="kpi-label">${label}</div>
-          <div class="kpi-val">${(val * 100).toFixed(1)}%</div>
-          <div class="bar-wrap"><div class="bar-fill" style="width:${(val * 100).toFixed(0)}%"></div></div>
-        </div>
-      `).join('');
-      loadEvalHistory();
-    }
-
-    async function loadEvalHistory() {
-      const res = await fetch('/api/v1/evaluations');
-      const data = await res.json();
-      const tbody = document.getElementById('eval-history-body');
-      tbody.innerHTML = (data.items || []).map(e => `
+    async function loadFindings() {
+      const q = document.getElementById('fx-search').value;
+      const sev = document.getElementById('fx-sev').value;
+      const tri = document.getElementById('fx-triage').value;
+      const params = new URLSearchParams();
+      if (q) params.set('search', q);
+      if (sev) params.set('severity', sev);
+      if (tri) params.set('triage_status', tri);
+      const d = await apiFetch(`/api/v1/findings?${params.toString()}`);
+      cachedFindings = d.items || [];
+      document.getElementById('fx-tbody').innerHTML = cachedFindings.map((f, idx) => `
         <tr>
-          <td>#${e.id}</td>
-          <td>v${e.dataset_version}</td>
-          <td><code>${e.model_name}</code></td>
-          <td>${(e.precision * 100).toFixed(1)}%</td>
-          <td>${(e.recall * 100).toFixed(1)}%</td>
-          <td><strong>${(e.f1 * 100).toFixed(1)}%</strong></td>
-          <td>${(e.fpr * 100).toFixed(1)}%</td>
+          <td><span class="pill pill-${f.severity}">${f.severity}</span></td>
+          <td><code>${f.rule}</code><div class="muted">${f.cwe || '-'}</div></td>
+          <td><code>${f.file}${f.line ? ':' + f.line : ''}</code></td>
+          <td>${f.source} · <span class="pill pill-${f.validation_status}">${f.validation_status}</span></td>
+          <td>
+            <select onchange="triageFinding('${f.id}', this.value)">
+              ${['open','acknowledged','resolved','false_positive'].map(s => `<option value="${s}" ${f.triage_status===s?'selected':''}>${s}</option>`).join('')}
+            </select>
+          </td>
+          <td><button class="secondary" onclick="showFinding(${idx})">Inspect</button></td>
+        </tr>
+      `).join('') || '<tr><td colspan="6" class="muted">No findings match the current filter.</td></tr>';
+    }
+
+    function showFinding(idx) {
+      const f = cachedFindings[idx];
+      if (!f) return;
+      document.getElementById('fm-title').textContent = `${f.rule} (${f.severity.toUpperCase()})`;
+      document.getElementById('fm-body').innerHTML = `
+        <p><strong>Location:</strong> <code>${f.file}:${f.line || '-'}</code> | <strong>Confidence:</strong> ${f.confidence}</p>
+        <p style="margin-top:8px;"><strong>Explanation:</strong> ${f.explanation || f.message}</p>
+        <p style="margin-top:8px;"><strong>Evidence:</strong> <code>${f.evidence || '-'}</code></p>
+        <p style="margin-top:8px;"><strong>Remediation:</strong> ${f.remediation || '-'}</p>
+        ${f.rejection_reason ? `<p style="margin-top:8px; color:var(--fail);"><strong>Rejection Reason:</strong> ${f.rejection_reason}</p>` : ''}
+      `;
+      openModal('finding-modal');
+    }
+
+    async function triageFinding(id, status) {
+      try {
+        await apiFetch(`/api/v1/findings/${id}`, { method: 'PATCH', body: JSON.stringify({ triage_status: status }) });
+        toast(`Updated finding to ${status}`);
+      } catch (e) { toast(e.message); }
+    }
+
+    function exportFindingsJSON() {
+      const blob = new Blob([JSON.stringify(cachedFindings, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'guardrail-findings.json'; a.click();
+    }
+
+    async function loadAIReviews() {
+      const d = await apiFetch('/api/v1/analyses?limit=25');
+      document.getElementById('ai-reviews-tbody').innerHTML = (d.items || []).map(a => {
+        const m = a.metadata || {};
+        const det = (a.findings || []).filter(f => f.source === 'deterministic').length;
+        const ai = (a.findings || []).filter(f => f.source === 'ai').length;
+        return `
+          <tr>
+            <td><strong>${a.title}</strong><div class="muted">${a.repo_name}</div></td>
+            <td><code>${m.model_used || 'deterministic-only'}</code><div class="muted">prompt: ${m.prompt_version || 'none'}</div></td>
+            <td><span class="pill pill-${m.ai_status === 'failed' ? 'ERROR' : 'PASS'}">${m.ai_status || 'not_requested'}</span></td>
+            <td>${m.duration_ms || 0} ms · ${m.tokens_used || 0} tok · $${Number(m.estimated_cost_usd || 0).toFixed(4)}</td>
+            <td>${det} / ${ai}</td>
+            <td>${m.diff_truncated ? '<span class="pill pill-WARN">Truncated</span>' : 'Full'}</td>
+          </tr>
+        `;
+      }).join('') || '<tr><td colspan="6" class="muted">No AI reviews recorded.</td></tr>';
+    }
+
+    async function loadDatasets() {
+      const d = await apiFetch('/api/v1/evaluations/datasets');
+      document.getElementById('eval-dataset').innerHTML = (d.items || []).map(x => `<option value="${x.path}">${x.name}</option>`).join('');
+    }
+
+    async function runBenchmark() {
+      const ds = document.getElementById('eval-dataset').value;
+      const mode = document.getElementById('eval-mode').value;
+      try {
+        const r = await apiFetch(`/api/v1/evaluate?dataset_path=${encodeURIComponent(ds)}&mode=${mode}`, { method: 'POST' });
+        const m = r.metrics;
+        const cards = [
+          ['Precision', `${(m.precision*100).toFixed(1)}%`], ['Recall', `${(m.recall*100).toFixed(1)}%`],
+          ['F1 Score', `${(m.f1*100).toFixed(1)}%`], ['FPR', `${(m.false_positive_rate*100).toFixed(1)}%`],
+          ['Localization', `${(m.localization_accuracy*100).toFixed(1)}%`], ['Hallucination', `${(m.hallucination_rate*100).toFixed(1)}%`]
+        ];
+        document.getElementById('eval-kpis').innerHTML = cards.map(([l, v]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val">${v}</div></div>`).join('');
+        document.getElementById('eval-cat-body').innerHTML = Object.entries(m.per_category || {}).map(([cat, c]) => `
+          <tr><td>${cat}</td><td>${c.cases}</td><td>${c.tp}</td><td>${c.fp}</td><td>${c.fn}</td></tr>
+        `).join('');
+        document.getElementById('eval-cases-body').innerHTML = (r.cases || []).map(c => `
+          <tr><td><code>${c.case_id}</code></td><td>${c.category}</td><td>${c.expected_count} / ${c.actual_count}</td><td><span class="pill pill-${c.passed ? 'PASS' : 'FAIL'}">${c.passed ? 'PASS' : 'FAIL'}</span></td></tr>
+        `).join('');
+        toast(`Benchmark complete: F1 ${(m.f1*100).toFixed(1)}%`);
+      } catch (e) { toast(e.message); }
+    }
+
+    async function loadBenchmarks() {
+      const d = await apiFetch('/api/v1/evaluations?limit=20');
+      document.getElementById('bench-tbody').innerHTML = (d.items || []).map(e => `
+        <tr>
+          <td>#${e.id}</td><td>v${e.dataset_version}</td>
+          <td>${e.mode} · <code>${e.model_name}</code></td><td>${e.prompt_version}</td>
+          <td>${(e.precision*100).toFixed(1)}%</td><td>${(e.recall*100).toFixed(1)}%</td>
+          <td><strong>${(e.f1*100).toFixed(1)}%</strong></td><td>${(e.fpr*100).toFixed(1)}%</td>
           <td class="muted">${e.created_at.slice(0, 19).replace('T', ' ')}</td>
         </tr>
-      `).join('') || '<tr><td colspan="8" class="muted">No evaluations yet.</td></tr>';
+      `).join('') || '<tr><td colspan="9" class="muted">No benchmark runs yet.</td></tr>';
     }
 
-    async function loadHistory() {
-      const res = await fetch('/api/v1/analyses');
-      const data = await res.json();
-      const items = data.items || [];
-      document.getElementById('kpi-scans').textContent = items.length;
-      const blocks = items.filter(i => i.policy_status === 'BLOCK' || i.policy_status === 'FAIL').length;
-      document.getElementById('kpi-blocks').textContent = blocks;
-      if (items.length) {
-        document.getElementById('kpi-pass').textContent = `${Math.round(((items.length - blocks) / items.length) * 100)}%`;
-      }
-      const tbody = document.getElementById('history-table');
-      tbody.innerHTML = items.map(i => `
-        <tr style="cursor:pointer;" onclick='renderResult(${JSON.stringify(i).replace(/'/g, "&#39;")}); switchView("overview", document.querySelector(".nav-item"));'>
-          <td>#${i.id}</td>
-          <td><strong>${i.title}</strong></td>
-          <td><span class="pill pill-${i.risk}">${i.risk}</span></td>
-          <td><span class="pill pill-${i.policy_status}">${i.policy_status}</span></td>
-          <td>${i.findings.length}</td>
-          <td class="muted">${i.created_at.slice(0, 19).replace('T', ' ')}</td>
-        </tr>
-      `).join('') || '<tr><td colspan="6" class="muted">No scans recorded yet.</td></tr>';
+    function policyPayload() {
+      const cwes = document.getElementById('pol-cwes').value.split(',').map(s => s.trim()).filter(Boolean);
+      return {
+        policy_version: document.getElementById('pol-ver').value,
+        fail_on_risk: document.getElementById('pol-risk').value,
+        max_critical: Number(document.getElementById('pol-crit').value),
+        max_high: Number(document.getElementById('pol-high').value),
+        max_medium: Number(document.getElementById('pol-med').value),
+        min_confidence: Number(document.getElementById('pol-conf').value),
+        require_evidence: document.getElementById('pol-ev').checked,
+        fail_on_ai_error: document.getElementById('pol-ai-err').checked,
+        blocked_cwes: cwes
+      };
     }
 
     async function loadPolicy() {
-      const res = await fetch('/api/v1/policies');
-      const d = await res.json();
+      const d = await apiFetch('/api/v1/policies');
       const c = d.config || {};
+      document.getElementById('pol-ver').value = d.version || '1.1.0';
+      document.getElementById('pol-risk').value = c.fail_on_risk || 'high';
       document.getElementById('pol-crit').value = c.max_critical ?? 0;
       document.getElementById('pol-high').value = c.max_high ?? 0;
       document.getElementById('pol-med').value = c.max_medium ?? 5;
-      document.getElementById('pol-risk').value = c.fail_on_risk ?? 'high';
+      document.getElementById('pol-conf').value = c.min_confidence ?? 0.3;
+      document.getElementById('pol-ev').checked = c.require_evidence ?? true;
       document.getElementById('pol-ai-err').checked = c.fail_on_ai_error ?? true;
+      document.getElementById('pol-cwes').value = (c.blocked_cwes || []).join(',');
     }
 
     async function savePolicy() {
-      const res = await fetch('/api/v1/policies', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          policy_version: '1.0.0',
-          max_critical: Number(document.getElementById('pol-crit').value),
-          max_high: Number(document.getElementById('pol-high').value),
-          max_medium: Number(document.getElementById('pol-med').value),
-          fail_on_risk: document.getElementById('pol-risk').value,
-          fail_on_ai_error: document.getElementById('pol-ai-err').checked
-        })
-      });
-      if (res.ok) toast('Policy updated!');
+      try {
+        await apiFetch('/api/v1/policies', { method: 'PUT', body: JSON.stringify(policyPayload()) });
+        toast('Policy saved');
+      } catch (e) { toast(e.message); }
     }
 
-    async function runGitHubReview() {
-      const repo = document.getElementById('gh-repo').value;
-      const pr = Number(document.getElementById('gh-pr').value);
-      if (!repo || !pr) return toast('Enter repo and PR number.');
-      const res = await fetch('/api/v1/github/review', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repo, pr_number: pr, publish: document.getElementById('gh-publish').checked })
-      });
-      const data = await res.json();
-      const pre = document.getElementById('gh-output');
-      pre.style.display = 'block';
-      pre.textContent = JSON.stringify(data, null, 2);
+    async function previewPolicy() {
+      try {
+        const d = await apiFetch('/api/v1/policies/preview', { method: 'POST', body: JSON.stringify(policyPayload()) });
+        document.getElementById('pol-preview-body').innerHTML = Object.entries(d.previews || {}).map(([name, dec]) => `
+          <div style="display:flex; justify-content:space-between; padding:7px 0; border-bottom:1px solid var(--border);">
+            <span><code>${name}</code></span>
+            <span class="pill pill-${dec.status}">${dec.status}</span>
+          </div>
+        `).join('');
+      } catch (e) { toast(e.message); }
     }
 
-    async function loadSystemInfo() {
-      const [prov, met, rules] = await Promise.all([
-        fetch('/api/v1/providers/status').then(r => r.json()),
-        fetch('/api/v1/metrics').then(r => r.json()),
-        fetch('/api/v1/rules').then(r => r.json())
-      ]);
-      document.getElementById('sys-status').textContent = JSON.stringify(prov, null, 2);
-      document.getElementById('sys-metrics').textContent = JSON.stringify(met, null, 2);
-      document.getElementById('rules-body').innerHTML = (rules.rules || []).map(r => `
+    async function loadAuditLogs() {
+      const q = document.getElementById('audit-search').value;
+      const d = await apiFetch(`/api/v1/audit-logs${q ? '?search=' + encodeURIComponent(q) : ''}`);
+      document.getElementById('audit-tbody').innerHTML = (d.items || []).map(l => `
         <tr>
-          <td><code>${r.id}</code></td>
-          <td><span class="pill pill-${r.severity}">${r.severity}</span></td>
-          <td>${r.cwe || '-'}</td>
-          <td>${(r.languages || []).join(', ')}</td>
-          <td>${r.message}</td>
+          <td>#${l.id}</td><td><code>${l.actor}</code></td><td><code>${l.action}</code></td>
+          <td><code>${l.resource}</code></td><td class="muted">${l.detail || '-'}</td>
+          <td class="muted">${l.created_at.slice(0, 19).replace('T', ' ')}</td>
         </tr>
-      `).join('');
+      `).join('') || '<tr><td colspan="6" class="muted">No audit logs recorded.</td></tr>';
     }
 
+    async function listGitHubPRs() {
+      const repo = document.getElementById('gh-repo').value.trim();
+      if (!repo) return toast('Enter owner/repo');
+      try {
+        const d = await apiFetch(`/api/v1/github/pulls?repo=${encodeURIComponent(repo)}`);
+        document.getElementById('gh-prs-list').innerHTML = (d.items || []).map(p => `
+          <div style="padding:4px 0; cursor:pointer;" onclick="document.getElementById('gh-pr').value=${p.number}">#${p.number} ${p.title} (${p.author})</div>
+        `).join('') || 'No open PRs found.';
+      } catch (e) { toast(e.message); }
+    }
+
+    async function runGitHubPR() {
+      const repo = document.getElementById('gh-repo').value.trim();
+      const pr = Number(document.getElementById('gh-pr').value);
+      if (!repo || !pr) return toast('Enter repo and PR #');
+      try {
+        const d = await apiFetch('/api/v1/github/review', {
+          method: 'POST',
+          body: JSON.stringify({ repo, pr_number: pr, use_ai: document.getElementById('gh-ai').checked, publish: document.getElementById('gh-pub').checked })
+        });
+        const pre = document.getElementById('gh-out'); pre.style.display = 'block'; pre.textContent = JSON.stringify(d, null, 2);
+      } catch (e) { toast(e.message); }
+    }
+
+    async function loadSettings() {
+      const [prov, rules] = await Promise.all([apiFetch('/api/v1/providers/status'), apiFetch('/api/v1/rules')]);
+      document.getElementById('set-provider').textContent = JSON.stringify(prov, null, 2);
+      document.getElementById('rules-tbody').innerHTML = (rules.rules || []).map(r => `
+        <tr><td><code>${r.id}</code></td><td><span class="pill pill-${r.severity}">${r.severity}</span></td><td>${r.cwe || '-'}</td><td>${(r.languages||[]).join(', ')}</td><td>${r.message}</td></tr>
+      `).join('');
+      try {
+        const keys = await apiFetch('/api/v1/auth/keys');
+        document.getElementById('keys-tbody').innerHTML = (keys.items || []).map(k => `
+          <tr>
+            <td>${k.name}</td><td><code>${k.key_prefix}...</code></td><td>${k.role}</td>
+            <td><span class="pill pill-${k.revoked_at ? 'rejected' : 'active'}">${k.revoked_at ? 'revoked' : 'active'}</span></td>
+            <td>${k.revoked_at ? '' : `<button class="secondary" onclick="revokeApiKey(${k.id})">Revoke</button>`}</td>
+          </tr>
+        `).join('') || '<tr><td colspan="5" class="muted">No DB API keys created.</td></tr>';
+      } catch {
+        document.getElementById('keys-tbody').innerHTML = '<tr><td colspan="5" class="muted">Admin role required to manage keys.</td></tr>';
+      }
+    }
+
+    async function createApiKey() {
+      const name = document.getElementById('key-name').value.trim();
+      const role = document.getElementById('key-role').value;
+      if (!name) return toast('Enter key name');
+      try {
+        const k = await apiFetch('/api/v1/auth/keys', { method: 'POST', body: JSON.stringify({ name, role }) });
+        document.getElementById('new-key-banner').innerHTML = `<strong>Copy now (shown once):</strong> <code>${k.api_key}</code>`;
+        document.getElementById('key-name').value = '';
+        loadSettings();
+      } catch (e) { toast(e.message); }
+    }
+
+    async function revokeApiKey(id) {
+      await apiFetch(`/api/v1/auth/keys/${id}`, { method: 'DELETE' });
+      loadSettings();
+      toast('Key revoked');
+    }
+
+    function runGlobalSearch() {
+      const q = document.getElementById('global-search').value;
+      document.getElementById('fx-search').value = q;
+      nav('findings', document.querySelector('[data-view=findings]'));
+    }
+
+    function openNotifications() {
+      nav('audit', document.querySelector('[data-view=audit]'));
+    }
+
+    // Init
+    const savedTheme = localStorage.getItem('guardrail_theme');
+    if (savedTheme) document.documentElement.setAttribute('data-theme', savedTheme);
     loadSample('vuln');
-    checkHealth();
-    loadHistory();
+    refreshAuthAndHealth();
+    loadOverview();
   </script>
 </body>
 </html>

@@ -3,7 +3,7 @@ FROM python:3.11-slim
 RUN useradd --create-home --shell /bin/bash guardrail
 WORKDIR /app
 
-COPY pyproject.toml requirements.txt ./
+COPY pyproject.toml requirements.txt README.md ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY guardrail ./guardrail

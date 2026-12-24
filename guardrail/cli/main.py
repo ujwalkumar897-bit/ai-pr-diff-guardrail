@@ -1,25 +1,23 @@
 """Command-line interface for AI-First PR Diff Guardrail & Evaluation Runner."""
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
 import sys
 from pathlib import Path
-from typing import List, Optional
 
 from guardrail import __version__
-from guardrail.ai.provider import MockLLMProvider, OpenAICompatibleProvider, ProviderConfig
-from guardrail.ai.reviewer import AIReviewer
+from guardrail.ai.provider import ProviderConfig
 from guardrail.db.database import Database
-from guardrail.diff.parser import parse_unified_diff
 from guardrail.evaluation.dataset import load_dataset
 from guardrail.evaluation.runner import run_evaluation
 from guardrail.github.client import review_pull_request
-from guardrail.policies.policy import evaluate_policy
-from guardrail.reporting.formatter import format_analysis, format_evaluation
+from guardrail.reporting.formatter import format_evaluation
+from guardrail.review.service import ReviewOptions, ReviewService
 from guardrail.rules.config import load_config
-from guardrail.rules.engine import RuleEngine, compute_risk
-from guardrail.validation.validator import FindingValidator
+from guardrail.rules.engine import RuleEngine
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -30,9 +28,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--diff", help="Path to unified diff file (legacy shortcut)")
     parser.add_argument("--format", choices=["text", "json", "markdown"], default="text")
     parser.add_argument("--config", help="Path to .guardrail.json config file")
-    parser.add_argument("--use-ai", "--ai", dest="use_ai", action="store_true", help="Enable AI-assisted review")
+    parser.add_argument(
+        "--use-ai", "--ai", dest="use_ai", action="store_true", help="Enable AI-assisted review"
+    )
     parser.add_argument("--ai-mock", action="store_true", help="Use mock AI provider")
-    parser.add_argument("--enforce-policy", action="store_true", help="Exit non-zero if policy blocks/errors")
+    parser.add_argument(
+        "--enforce-policy", action="store_true", help="Exit non-zero if policy blocks/errors"
+    )
 
     subparsers = parser.add_subparsers(dest="command")
 
@@ -41,9 +43,13 @@ def _build_parser() -> argparse.ArgumentParser:
     analyze_p.add_argument("--diff", required=True, help="Path to unified diff file")
     analyze_p.add_argument("--format", choices=["text", "json", "markdown"], default="text")
     analyze_p.add_argument("--config", help="Path to .guardrail.json config file")
-    analyze_p.add_argument("--use-ai", "--ai", dest="use_ai", action="store_true", help="Enable AI-assisted review")
+    analyze_p.add_argument(
+        "--use-ai", "--ai", dest="use_ai", action="store_true", help="Enable AI-assisted review"
+    )
     analyze_p.add_argument("--ai-mock", action="store_true", help="Use mock AI provider")
-    analyze_p.add_argument("--enforce-policy", action="store_true", help="Exit non-zero if policy blocks/errors")
+    analyze_p.add_argument(
+        "--enforce-policy", action="store_true", help="Exit non-zero if policy blocks/errors"
+    )
 
     # eval
     eval_p = subparsers.add_parser("eval", help="Run evaluation suite against a dataset")
@@ -57,7 +63,9 @@ def _build_parser() -> argparse.ArgumentParser:
     gh_rev = gh_sub.add_parser("review", help="Review a GitHub pull request")
     gh_rev.add_argument("--repo", required=True, help="owner/repository")
     gh_rev.add_argument("--pr", type=int, required=True, help="Pull request number")
+    gh_rev.add_argument("--use-ai", action="store_true", help="Enable AI-assisted PR review")
     gh_rev.add_argument("--publish", action="store_true", help="Publish summary comment to PR")
+    gh_rev.add_argument("--publish-inline", action="store_true", help="Publish inline comments")
     gh_rev.add_argument("--format", choices=["text", "json"], default="text")
 
     # history
@@ -84,7 +92,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[List[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
@@ -97,13 +105,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "eval":
         config = load_config(args.config)
         dataset = load_dataset(args.dataset)
-        report = run_evaluation(dataset, config=config)
-        print(format_evaluation(report, fmt=args.format))
+        eval_report = run_evaluation(dataset, config=config)
+        print(format_evaluation(eval_report, fmt=args.format))
         return 0
 
     if args.command == "github":
         if args.github_command == "review":
-            res = review_pull_request(repo=args.repo, pr_number=args.pr, publish=args.publish)
+            res = review_pull_request(
+                repo=args.repo,
+                pr_number=args.pr,
+                use_ai=args.use_ai,
+                publish=args.publish,
+                publish_inline=args.publish_inline,
+            )
             if args.format == "json":
                 print(json.dumps(res, indent=2))
             else:
@@ -121,7 +135,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             if not items:
                 print("No scan history recorded.")
             for item in items:
-                print(f"#{item['id']} [{item['policy_status']}] ({item['risk']}) {item['title']} - {len(item['findings'])} findings")
+                print(
+                    f"#{item['id']} [{item['policy_status']}] ({item['risk']}) "
+                    f"{item['title']} - {len(item['findings'])} findings"
+                )
         return 0
 
     if args.command == "rules" and args.rules_command == "list":
@@ -139,7 +156,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.command == "doctor":
         prov = ProviderConfig.from_env()
         db = Database("guardrail.db")
-        report = {
+        doctor_report = {
             "guardrail_version": __version__,
             "python": sys.version.split()[0],
             "db_schema_version": db.get_schema_version(),
@@ -147,7 +164,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "llm_api_key_set": bool(prov.api_key),
             "github_token_set": bool(os.environ.get("GITHUB_TOKEN")),
         }
-        print(json.dumps(report, indent=2))
+        print(json.dumps(doctor_report, indent=2))
         return 0
 
     diff_path = getattr(args, "diff", None)
@@ -155,28 +172,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.print_help()
         return 2
 
-    diff_text = Path(diff_path).read_text(encoding="utf-8")
+    raw_bytes = Path(diff_path).read_bytes()
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        diff_text = raw_bytes.decode("utf-16")
+    else:
+        diff_text = raw_bytes.decode("utf-8", errors="replace")
     config = load_config(args.config)
-    file_diffs = parse_unified_diff(diff_text)
-    result = RuleEngine(config=config).analyze_files(file_diffs)
-
-    if args.use_ai or args.ai_mock:
-        provider = MockLLMProvider() if args.ai_mock else OpenAICompatibleProvider()
-        outcome = AIReviewer(provider).review_with_telemetry(diff_text)
-        if outcome.error:
-            result.ai_status = "failed"
-            result.ai_error = outcome.error
-        else:
-            result.ai_status = "ok"
-            result.summary = outcome.summary
-            val = FindingValidator().validate(outcome.findings, file_diffs, result.findings)
-            result.findings.extend(val.validated)
-            result.rejected_findings.extend(val.rejected)
-            result.risk = compute_risk(result.findings)
-
-    decision = evaluate_policy(result, config.policy)
-    print(format_analysis(result, fmt=args.format, decision=decision))
+    service = ReviewService(config=config)
+    outcome = service.review(
+        diff_text,
+        ReviewOptions(
+            title=Path(diff_path).name,
+            use_ai=args.use_ai,
+            use_ai_mock=args.ai_mock,
+            output_format=args.format,
+            actor="cli",
+            persist=False,
+        ),
+    )
+    print(outcome.formatted_report)
 
     if args.enforce_policy:
-        return decision.exit_code
+        return outcome.decision.exit_code
     return 0

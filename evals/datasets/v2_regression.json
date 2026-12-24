@@ -1,0 +1,40 @@
+{
+  "version": "2.0.0-regression",
+  "description": "Regression dataset covering insecure crypto, weak auth checks, info exposure, infra misconfig, and safe edge cases.",
+  "cases": [
+    {
+      "id": "reg-insecure-crypto-md5",
+      "category": "crypto",
+      "description": "MD5 hashing introduced for password or token digest",
+      "diff": "diff --git a/app/hasher.py b/app/hasher.py\n--- a/app/hasher.py\n+++ b/app/hasher.py\n@@ -1,2 +1,3 @@\n import hashlib\n+digest = hashlib.md5(raw_value).hexdigest()\n",
+      "expected_findings": [
+        { "rule": "insecure-crypto", "severity": "medium", "file": "app/hasher.py", "line": 2 }
+      ]
+    },
+    {
+      "id": "reg-weak-auth-bypass",
+      "category": "auth",
+      "description": "Auth bypass flag enabled in non-test file",
+      "diff": "diff --git a/app/middleware.py b/app/middleware.py\n--- a/app/middleware.py\n+++ b/app/middleware.py\n@@ -1,2 +1,3 @@\n def check():\n+    auth_required = False\n",
+      "expected_findings": [
+        { "rule": "weak-auth-check", "severity": "high", "file": "app/middleware.py", "line": 2 }
+      ]
+    },
+    {
+      "id": "reg-sensitive-debug-true",
+      "category": "exposure",
+      "description": "DEBUG = True introduced in settings",
+      "diff": "diff --git a/app/prod_settings.py b/app/prod_settings.py\n--- a/app/prod_settings.py\n+++ b/app/prod_settings.py\n@@ -1,2 +1,3 @@\n ENV = 'production'\n+DEBUG = True\n",
+      "expected_findings": [
+        { "rule": "sensitive-info-exposure", "severity": "medium", "file": "app/prod_settings.py", "line": 2 }
+      ]
+    },
+    {
+      "id": "reg-safe-parameterized-sql",
+      "category": "safe",
+      "description": "Safe parameterized SQL query should not trigger sql-injection-risk",
+      "diff": "diff --git a/app/repo.py b/app/repo.py\n--- a/app/repo.py\n+++ b/app/repo.py\n@@ -1,2 +1,3 @@\n def get_user(cursor, user_id):\n+    cursor.execute(\"SELECT * FROM users WHERE id = %s\", (user_id,))\n",
+      "expected_findings": []
+    }
+  ]
+}

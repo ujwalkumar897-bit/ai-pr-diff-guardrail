@@ -98,6 +98,137 @@ class TestAPIAndDB(unittest.TestCase):
         self.assertEqual(limited.get("/api/v1/health").status_code, 200)
         self.assertEqual(limited.get("/api/v1/health").status_code, 429)
 
+    def test_non_dev_mode_disables_open_auth(self) -> None:
+        prod_app = TestClient(create_app(db_path=self.db_path, dev_mode=False, api_keys={}))
+        self.assertEqual(prod_app.get("/api/v1/analyses").status_code, 401)
+
+    def test_dataset_path_traversal_and_oversized_diff_rejected(self) -> None:
+        trav = self.client.post("/api/v1/evaluate?dataset_path=../../etc/passwd")
+        self.assertEqual(trav.status_code, 400)
+
+        oversized = self.client.post(
+            "/api/v1/analyze",
+            json={"title": "Huge", "diff": "+" * 600_000},
+        )
+        self.assertEqual(oversized.status_code, 422)
+
+    def test_v04_dashboard_repos_findings_triage_audit_and_policy_preview(self) -> None:
+        # Connect repo
+        r_resp = self.client.post(
+            "/api/v1/repositories",
+            json={"name": "acme/web-api", "default_branch": "main"},
+        )
+        self.assertEqual(r_resp.status_code, 200)
+
+        # Analyze PR diff
+        diff = (
+            "diff --git a/app/db.py b/app/db.py\n"
+            "--- a/app/db.py\n"
+            "+++ b/app/db.py\n"
+            "@@ -1,1 +1,2 @@\n"
+            "+cursor.execute(f'SELECT * FROM users WHERE id={uid}')\n"
+        )
+        a_resp = self.client.post(
+            "/api/v1/analyze",
+            json={"title": "PR #12", "repo_name": "acme/web-api", "diff": diff},
+        )
+        self.assertEqual(a_resp.status_code, 200)
+        finding_id = a_resp.json()["findings"][0]["id"]
+
+        # Findings explorer + triage update
+        f_list = self.client.get("/api/v1/findings?severity=high").json()["items"]
+        self.assertEqual(len(f_list), 1)
+        t_resp = self.client.patch(
+            f"/api/v1/findings/{finding_id}",
+            json={"triage_status": "acknowledged"},
+        )
+        self.assertEqual(t_resp.status_code, 200)
+
+        # Dashboard stats
+        stats = self.client.get("/api/v1/dashboard/stats").json()
+        self.assertEqual(stats["total_repositories"], 1)
+        self.assertEqual(stats["pull_requests_reviewed"], 1)
+        self.assertEqual(stats["blocked_pull_requests"], 1)
+
+        # Policy preview & Audit logs
+        prev = self.client.post(
+            "/api/v1/policies/preview",
+            json={"policy_version": "1.1.0", "fail_on_risk": "high"},
+        )
+        self.assertEqual(prev.status_code, 200)
+        self.assertEqual(prev.json()["previews"]["high_hardcoded_secret"]["status"], "BLOCK")
+
+        logs = self.client.get("/api/v1/audit-logs").json()["items"]
+        self.assertTrue(len(logs) >= 3)
+
+        # Datasets list
+        ds = self.client.get("/api/v1/evaluations/datasets").json()["items"]
+        self.assertTrue(len(ds) >= 2)
+
+    def test_db_api_key_lifecycle_and_revocation(self) -> None:
+        secured = TestClient(
+            create_app(db_path=self.db_path, api_keys={"dummy-boot-admin": "admin"}, dev_mode=False)
+        )
+        created = secured.post(
+            "/api/v1/auth/keys",
+            json={"name": "ci-bot", "role": "reviewer"},
+            headers={"X-API-Key": "dummy-boot-admin"},
+        )
+        self.assertEqual(created.status_code, 200)
+        key_data = created.json()
+        raw_key = key_data["api_key"]
+
+        # New key works for viewer/reviewer routes
+        self.assertEqual(
+            secured.get("/api/v1/auth/me", headers={"X-API-Key": raw_key}).json()["role"],
+            "reviewer",
+        )
+        # Revoke key -> fails with 401
+        rev = secured.delete(
+            f"/api/v1/auth/keys/{key_data['id']}",
+            headers={"X-API-Key": "dummy-boot-admin"},
+        )
+        self.assertEqual(rev.status_code, 200)
+        self.assertEqual(
+            secured.get("/api/v1/auth/me", headers={"X-API-Key": raw_key}).status_code,
+            401,
+        )
+
+    def test_frontend_contains_all_enterprise_sections(self) -> None:
+        html = self.client.get("/").text
+        for view_id in (
+            "view-overview",
+            "view-repositories",
+            "view-prs",
+            "view-findings",
+            "view-aireviews",
+            "view-evals",
+            "view-benchmarks",
+            "view-policies",
+            "view-audit",
+            "view-integrations",
+            "view-settings",
+        ):
+            self.assertIn(view_id, html)
+
+    def test_frontend_javascript_syntax_valid(self) -> None:
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        html = self.client.get("/").text
+        js = html.split("<script>")[1].split("</script>")[0]
+        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+            tf.write(js)
+            path = tf.name
+        try:
+            proc = subprocess.run([node, "--check", path], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        finally:
+            Path(path).unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

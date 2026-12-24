@@ -1,15 +1,18 @@
-"""Deterministic rule-based diff analysis engine with CWE/OWASP mapping and language awareness."""
+"""Deterministic rule-based diff analysis engine with CWE/OWASP mapping and context awareness."""
+
+from __future__ import annotations
 
 import fnmatch
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Pattern, Set, Tuple
 
 from guardrail.diff.parser import parse_unified_diff
 from guardrail.models import (
     AnalysisResult,
+    DetectionContext,
     DetectionSource,
     FileDiff,
     Finding,
@@ -19,7 +22,7 @@ from guardrail.models import (
 )
 from guardrail.rules.config import GuardrailConfig, SuppressionRule
 
-_EXT_TO_LANG: Dict[str, str] = {
+_EXT_TO_LANG: dict[str, str] = {
     ".py": "python",
     ".js": "javascript",
     ".jsx": "javascript",
@@ -41,23 +44,24 @@ class RuleDefinition:
     """Compiled deterministic rule with security metadata."""
 
     rule_id: str
-    pattern: Pattern[str]
+    pattern: re.Pattern[str]
     severity: str
     message: str
     suggestion: str
-    cwe: Optional[str] = None
-    owasp: Optional[str] = None
+    cwe: str | None = None
+    owasp: str | None = None
     confidence: float = 0.85
-    languages: List[str] = field(default_factory=list)
+    languages: list[str] = field(default_factory=list)
     validation_status: str = ValidationStatus.POTENTIAL.value
 
 
-BUILTIN_RULES: List[RuleDefinition] = [
+BUILTIN_RULES: list[RuleDefinition] = [
     RuleDefinition(
         rule_id="possible-secret",
         pattern=re.compile(
-            r"(?i)(api[_-]?key|secret[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?key|aws_secret_access_key)"
-            r"\s*[:=]\s*['\"][^'\"]{6,}['\"]"
+            r"(?i)(?:api[_-]?key|secret[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?key|aws[_-]?(?:secret_)?(?:access_)?key)"
+            r"['\"]?\s*[:=]\s*['\"][^'\"]{6,}['\"]"
+            r"|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|-----BEGIN (?:RSA|EC|OPENSSH) PRIVATE KEY-----"
         ),
         severity=Severity.HIGH.value,
         message="Possible hardcoded credential or secret in diff",
@@ -110,7 +114,7 @@ BUILTIN_RULES: List[RuleDefinition] = [
     RuleDefinition(
         rule_id="dangerous-exec",
         pattern=re.compile(
-            r"(?i)(\beval\s*\(|\bexec\s*\(|subprocess\.[a-zA-Z_]+\([^)]*shell\s*=\s*True|os\.system\s*\()"
+            r"(?i)((?<!\.)\beval\s*\(|(?<!\.)\bexec\s*\(|subprocess\.[a-zA-Z_]+\([^)]*shell\s*=\s*True|os\.system\s*\()"
         ),
         severity=Severity.HIGH.value,
         message="Potentially dangerous dynamic code or shell execution",
@@ -214,6 +218,27 @@ BUILTIN_RULES: List[RuleDefinition] = [
 
 _AUTH_PATH_RE = re.compile(r"(?i)(auth|permission|rbac|acl|security|login|session)")
 _TEST_PATH_RE = re.compile(r"(?i)(test_|_test\.|\.test\.|\.spec\.|tests/)")
+_EVAL_DATASET_PATH_RE = re.compile(r"^evals/datasets/[A-Za-z0-9_.-]+\.json$")
+_DOC_PATH_RE = re.compile(r"(?i)(\.md$|^docs/)")
+_SYNTHETIC_SECRET_RE = re.compile(
+    r"(?i)(^\s*['\"]\+|dummy|example|placeholder|synthetic|fixture|sk_live_secret|sk_test_|12345|987654|999)"
+)
+_REAL_CREDENTIAL_PREFIX_RE = re.compile(
+    r"(AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----)"
+)
+_CODE_COMMENT_ONLY_RE = re.compile(r"^\s*(#|//|/\*|\*)")
+_EXECUTION_RULES = {
+    "dangerous-exec",
+    "sql-injection-risk",
+    "command-injection-risk",
+    "path-traversal-risk",
+    "unsafe-deserialization",
+    "tls-verification-disabled",
+    "insecure-crypto",
+    "weak-auth-check",
+    "sensitive-info-exposure",
+    "insecure-dependency-or-config",
+}
 
 
 def _detect_language(file_path: str) -> str:
@@ -235,10 +260,71 @@ def _is_suppression_active(sup: SuppressionRule, rule_id: str, file_path: str) -
     return True
 
 
+def _validate_eval_dataset_provenance(file_path: str, file_diff: FileDiff) -> bool:
+    """Verify file is a valid EvalDataset JSON containing ground-truth benchmark cases."""
+    if not _EVAL_DATASET_PATH_RE.match(file_path.replace("\\", "/")):
+        return False
+    disk_path = Path(file_path)
+    if disk_path.exists():
+        try:
+            data = json.loads(disk_path.read_text(encoding="utf-8"))
+            cases = data.get("cases")
+            return (
+                isinstance(data, dict)
+                and isinstance(data.get("version"), str)
+                and isinstance(cases, list)
+                and all(
+                    isinstance(c, dict) and "id" in c and "diff" in c and "expected_findings" in c
+                    for c in cases
+                )
+            )
+        except (OSError, ValueError):
+            return False
+    joined = "\n".join(ln.content for ln in file_diff.added_lines)
+    return '"cases"' in joined and '"expected_findings"' in joined
+
+
+def _classify_detection_context(
+    file_path: str,
+    line_content: str,
+    rule_id: str,
+    is_valid_eval_dataset: bool,
+) -> str:
+    """Distinguish production code from synthetic test fixtures, eval datasets, and docs."""
+    stripped = line_content.strip()
+    # Real credential signatures are always treated as production secrets regardless of file
+    if _REAL_CREDENTIAL_PREFIX_RE.search(stripped):
+        return DetectionContext.PRODUCTION_CODE.value
+
+    if is_valid_eval_dataset:
+        if rule_id == "possible-secret" and not _SYNTHETIC_SECRET_RE.search(stripped):
+            return DetectionContext.PRODUCTION_CODE.value
+        return DetectionContext.EVAL_DATASET.value
+
+    if _DOC_PATH_RE.search(file_path):
+        if rule_id == "possible-secret" and not _SYNTHETIC_SECRET_RE.search(stripped):
+            return DetectionContext.PRODUCTION_CODE.value
+        return DetectionContext.DOCUMENTATION.value
+
+    if _TEST_PATH_RE.search(file_path):
+        if stripped.startswith(('"+', "'+", 'f"+', "f'+")) or '"diff"' in stripped:
+            return DetectionContext.TEST_FIXTURE.value
+        if rule_id == "possible-secret":
+            return (
+                DetectionContext.TEST_FIXTURE.value
+                if _SYNTHETIC_SECRET_RE.search(stripped)
+                else DetectionContext.PRODUCTION_CODE.value
+            )
+        if rule_id in _EXECUTION_RULES:
+            return DetectionContext.TEST_FIXTURE.value
+
+    return DetectionContext.PRODUCTION_CODE.value
+
+
 class RuleEngine:
     """Evaluates unified diffs against deterministic security and quality rules."""
 
-    def __init__(self, config: Optional[GuardrailConfig] = None) -> None:
+    def __init__(self, config: GuardrailConfig | None = None) -> None:
         self.config = config or GuardrailConfig()
         self._rules = list(BUILTIN_RULES)
         for custom in self.config.custom_rules:
@@ -257,7 +343,7 @@ class RuleEngine:
                 )
             )
 
-    def list_rules(self) -> List[Dict[str, object]]:
+    def list_rules(self) -> list[dict[str, object]]:
         """Return metadata for all configured rules."""
         return [
             {
@@ -278,16 +364,16 @@ class RuleEngine:
     def _effective_severity(self, rule_id: str, default_severity: str) -> str:
         return self.config.severity_overrides.get(rule_id, default_severity)
 
-    def _matching_suppression(self, rule_id: str, file_path: str) -> Optional[SuppressionRule]:
+    def _matching_suppression(self, rule_id: str, file_path: str) -> SuppressionRule | None:
         for sup in self.config.suppressions:
             if _is_suppression_active(sup, rule_id, file_path):
                 return sup
         return None
 
-    def analyze_files(self, file_diffs: List[FileDiff]) -> AnalysisResult:
-        findings: List[Finding] = []
-        suppressed: List[Finding] = []
-        seen_keys: Set[Tuple[str, str, Optional[int]]] = set()
+    def analyze_files(self, file_diffs: list[FileDiff]) -> AnalysisResult:
+        findings: list[Finding] = []
+        suppressed: list[Finding] = []
+        seen_keys: set[tuple[str, str, int | None]] = set()
         total_added = 0
         total_removed = 0
         active_files = 0
@@ -301,12 +387,16 @@ class RuleEngine:
             total_added += len(fd.added_lines)
             total_removed += len(fd.removed_lines)
             lang = _detect_language(fd.path)
+            is_valid_eval = _validate_eval_dataset_provenance(fd.path, fd)
 
             for line in fd.added_lines:
+                is_comment = bool(_CODE_COMMENT_ONLY_RE.match(line.content))
                 for rule in self._rules:
                     if rule.rule_id in self.config.disabled_rules:
                         continue
                     if rule.languages and lang not in rule.languages:
+                        continue
+                    if is_comment and rule.rule_id in _EXECUTION_RULES:
                         continue
                     if not rule.pattern.search(line.content):
                         continue
@@ -316,20 +406,52 @@ class RuleEngine:
                         continue
                     seen_keys.add(dedup_key)
 
+                    ctx = _classify_detection_context(
+                        fd.path, line.content, rule.rule_id, is_valid_eval
+                    )
+                    is_non_prod = ctx != DetectionContext.PRODUCTION_CODE.value
+                    eff_sev = (
+                        Severity.LOW.value
+                        if is_non_prod
+                        else self._effective_severity(rule.rule_id, rule.severity)
+                    )
+                    if ctx == DetectionContext.EVAL_DATASET.value:
+                        explanation = (
+                            f"{rule.message} found inside validated evaluation dataset "
+                            f"`{fd.path}` at line {line.line_number} (advisory dataset fixture)."
+                        )
+                    elif ctx == DetectionContext.TEST_FIXTURE.value:
+                        explanation = (
+                            f"{rule.message} detected inside test fixture `{fd.path}` at line "
+                            f"{line.line_number} (advisory test context)."
+                        )
+                    elif ctx == DetectionContext.DOCUMENTATION.value:
+                        explanation = (
+                            f"{rule.message} found inside documentation `{fd.path}` at line "
+                            f"{line.line_number} (advisory doc example)."
+                        )
+                    else:
+                        explanation = f"{rule.message} detected in `{fd.path}` at line {line.line_number}."
+
                     finding = Finding(
                         rule=rule.rule_id,
-                        severity=self._effective_severity(rule.rule_id, rule.severity),
-                        confidence=rule.confidence,
+                        severity=eff_sev,
+                        confidence=0.45 if is_non_prod else rule.confidence,
                         cwe=rule.cwe,
                         owasp=rule.owasp,
                         message=rule.message,
-                        explanation=f"{rule.message} detected in `{fd.path}` at line {line.line_number}.",
+                        explanation=explanation,
                         remediation=rule.suggestion,
                         file=fd.path,
                         line=line.line_number,
                         source=DetectionSource.DETERMINISTIC.value,
+                        detection_context=ctx,
                         evidence=line.content.strip()[:200],
-                        validation_status=rule.validation_status,
+                        validation_status=(
+                            ValidationStatus.POTENTIAL.value
+                            if is_non_prod
+                            else rule.validation_status
+                        ),
                     )
 
                     sup = self._matching_suppression(rule.rule_id, fd.path)
@@ -344,6 +466,7 @@ class RuleEngine:
                 "security-change-without-test-hint" not in self.config.disabled_rules
                 and _AUTH_PATH_RE.search(fd.path)
                 and not _TEST_PATH_RE.search(fd.path)
+                and not _EVAL_DATASET_PATH_RE.match(fd.path.replace("\\", "/"))
                 and fd.added_lines
                 and not has_test_changes
             ):
@@ -361,6 +484,7 @@ class RuleEngine:
                     file=fd.path,
                     line=fd.added_lines[0].line_number,
                     source=DetectionSource.DETERMINISTIC.value,
+                    detection_context=DetectionContext.PRODUCTION_CODE.value,
                     evidence=fd.path,
                     validation_status=ValidationStatus.POTENTIAL.value,
                 )
@@ -383,7 +507,7 @@ class RuleEngine:
         )
 
 
-def compute_risk(findings: List[Finding]) -> str:
+def compute_risk(findings: list[Finding]) -> str:
     severities = {f.severity for f in findings}
     if Severity.CRITICAL.value in severities:
         return RiskLevel.CRITICAL.value
@@ -394,7 +518,7 @@ def compute_risk(findings: List[Finding]) -> str:
     return RiskLevel.LOW.value
 
 
-def analyze_diff(diff_text: str, config: Optional[GuardrailConfig] = None) -> AnalysisResult:
+def analyze_diff(diff_text: str, config: GuardrailConfig | None = None) -> AnalysisResult:
     """Parse and analyze a unified diff string."""
     file_diffs = parse_unified_diff(diff_text)
     engine = RuleEngine(config=config)

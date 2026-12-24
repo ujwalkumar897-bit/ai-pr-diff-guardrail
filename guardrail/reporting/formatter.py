@@ -1,26 +1,27 @@
 """Text, JSON, and Markdown formatters for analysis and evaluation reports."""
 
-import json
-from typing import Optional
+from __future__ import annotations
 
-from guardrail.evaluation.runner import EvalReport
+import json
+from typing import TYPE_CHECKING
+
 from guardrail.models import AnalysisResult
 from guardrail.policies.policy import PolicyDecision
+
+if TYPE_CHECKING:
+    from guardrail.evaluation.runner import EvalReport
 
 
 def format_analysis(
     result: AnalysisResult,
     fmt: str = "text",
-    decision: Optional[PolicyDecision] = None,
+    decision: PolicyDecision | None = None,
 ) -> str:
     """Format an AnalysisResult as text, json, or markdown."""
     if fmt == "json":
         payload = result.to_dict()
         if decision is not None:
-            payload["policy"] = {
-                "status": decision.status,
-                "reasons": decision.reasons,
-            }
+            payload["policy"] = decision.to_dict()
         return json.dumps(payload, indent=2)
 
     if fmt == "markdown":
@@ -31,15 +32,22 @@ def format_analysis(
         ]
         if decision is not None:
             lines.append(f"- **Policy Gate:** **{decision.status}**")
+            if decision.reasons:
+                lines.append(f"- **Decision Reasons:** {'; '.join(decision.reasons)}")
+        if result.ai_status == "failed" and result.ai_error:
+            lines.append(f"- **AI Review Error:** `{result.ai_error}`")
         if result.summary:
             lines.append(f"\n### AI Summary\n{result.summary}")
         if result.findings:
             lines.append("\n### Findings")
-            lines.append("| Severity | Rule | File | Line | Source | Message |")
-            lines.append("|---|---|---|---|---|---|")
+            lines.append("| Severity | Rule | File | Line | Context | Evidence | Message |")
+            lines.append("|---|---|---|---|---|---|---|")
             for f in result.findings:
                 loc = str(f.line) if f.line is not None else "-"
-                lines.append(f"| `{f.severity}` | `{f.rule}` | `{f.file}` | {loc} | {f.source} | {f.message} |")
+                ev = (f.evidence or "-").replace("|", "\\|").replace("\n", " ")[:60]
+                lines.append(
+                    f"| `{f.severity}` | `{f.rule}` | `{f.file}` | {loc} | `{f.detection_context}` | `{ev}` | {f.message} |"
+                )
         else:
             lines.append("\nNo findings detected.")
         return "\n".join(lines)
@@ -52,7 +60,9 @@ def format_analysis(
         lines.append(f"Policy: {decision.status}")
     for f in result.findings:
         loc = f":{f.line}" if f.line is not None else ""
-        lines.append(f"[{f.severity.upper()}] ({f.source}) {f.rule} at {f.file}{loc}: {f.message}")
+        lines.append(
+            f"[{f.severity.upper()}] ({f.source}/{f.detection_context}) {f.rule} at {f.file}{loc}: {f.message}"
+        )
     return "\n".join(lines)
 
 

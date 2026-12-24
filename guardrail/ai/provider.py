@@ -1,5 +1,7 @@
 """Provider-independent LLM adapter interface with retries, rate limiting, and cost tracking."""
 
+from __future__ import annotations
+
 import json
 import os
 import threading
@@ -8,7 +10,7 @@ import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any
 
 
 @dataclass
@@ -17,7 +19,7 @@ class ProviderConfig:
 
     model: str = "gpt-4o-mini"
     base_url: str = "https://api.openai.com/v1"
-    api_key: Optional[str] = None
+    api_key: str | None = None
     timeout_seconds: int = 30
     max_retries: int = 2
     rate_limit_rpm: int = 60
@@ -25,7 +27,7 @@ class ProviderConfig:
     output_cost_per_1k: float = 0.00060
 
     @classmethod
-    def from_env(cls) -> "ProviderConfig":
+    def from_env(cls) -> ProviderConfig:
         return cls(
             model=os.environ.get("GUARDRAIL_LLM_MODEL", "gpt-4o-mini"),
             base_url=os.environ.get("GUARDRAIL_LLM_BASE_URL", "https://api.openai.com/v1"),
@@ -47,6 +49,14 @@ class ProviderResponse:
     latency_ms: float = 0.0
     estimated_cost_usd: float = 0.0
     retries: int = 0
+
+
+class ProviderError(RuntimeError):
+    """Classified LLM provider error (transient vs permanent)."""
+
+    def __init__(self, message: str, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class _RateLimiter:
@@ -84,9 +94,9 @@ class MockLLMProvider(LLMProvider):
 
     def __init__(
         self,
-        response_json: Optional[Dict[str, Any]] = None,
-        raw_content: Optional[str] = None,
-        raise_error: Optional[Exception] = None,
+        response_json: dict[str, Any] | None = None,
+        raw_content: str | None = None,
+        raise_error: Exception | None = None,
     ) -> None:
         self._response = response_json or {
             "summary": "AI review completed (mock provider).",
@@ -117,7 +127,7 @@ class MockLLMProvider(LLMProvider):
 class OpenAICompatibleProvider(LLMProvider):
     """OpenAI-compatible HTTP chat completions provider with retries, timeout, and cost tracking."""
 
-    def __init__(self, config: Optional[ProviderConfig] = None) -> None:
+    def __init__(self, config: ProviderConfig | None = None) -> None:
         self.config = config or ProviderConfig.from_env()
         self._limiter = _RateLimiter(self.config.rate_limit_rpm)
 
@@ -127,7 +137,10 @@ class OpenAICompatibleProvider(LLMProvider):
 
     def complete(self, system_prompt: str, user_prompt: str) -> ProviderResponse:
         if not self.config.api_key:
-            raise RuntimeError("Missing API key: set GUARDRAIL_LLM_API_KEY or OPENAI_API_KEY")
+            raise ProviderError(
+                "Missing API key: set GUARDRAIL_LLM_API_KEY or OPENAI_API_KEY",
+                retryable=False,
+            )
 
         payload = json.dumps(
             {
@@ -142,7 +155,7 @@ class OpenAICompatibleProvider(LLMProvider):
         ).encode("utf-8")
 
         url = f"{self.config.base_url.rstrip('/')}/chat/completions"
-        last_err: Optional[Exception] = None
+        last_err: Exception | None = None
 
         for attempt in range(self.config.max_retries + 1):
             self._limiter.wait()
@@ -160,6 +173,12 @@ class OpenAICompatibleProvider(LLMProvider):
                 with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as resp:
                     body = json.loads(resp.read().decode("utf-8"))
                 latency_ms = (time.perf_counter() - t0) * 1000.0
+                choices = body.get("choices") or []
+                if not choices or not isinstance(choices[0], dict):
+                    raise ProviderError("Malformed provider response: missing choices", retryable=False)
+                content = str(choices[0].get("message", {}).get("content", ""))
+                if not content.strip():
+                    raise ProviderError("Provider returned empty completion", retryable=True)
                 usage = body.get("usage", {})
                 p_tok = int(usage.get("prompt_tokens", 0))
                 c_tok = int(usage.get("completion_tokens", 0))
@@ -167,7 +186,7 @@ class OpenAICompatibleProvider(LLMProvider):
                     c_tok / 1000.0
                 ) * self.config.output_cost_per_1k
                 return ProviderResponse(
-                    content=body["choices"][0]["message"]["content"],
+                    content=content,
                     model=self.config.model,
                     prompt_tokens=p_tok,
                     completion_tokens=c_tok,
@@ -177,13 +196,18 @@ class OpenAICompatibleProvider(LLMProvider):
                 )
             except urllib.error.HTTPError as exc:
                 last_err = exc
-                if exc.code not in (429, 500, 502, 503, 504) or attempt >= self.config.max_retries:
-                    raise RuntimeError(f"LLM HTTP error {exc.code}: {exc.reason}") from exc
+                retryable = exc.code in (429, 500, 502, 503, 504)
+                if not retryable or attempt >= self.config.max_retries:
+                    raise ProviderError(
+                        f"LLM HTTP error {exc.code}: {exc.reason}", retryable=retryable
+                    ) from exc
             except (urllib.error.URLError, TimeoutError) as exc:
                 last_err = exc
                 if attempt >= self.config.max_retries:
-                    raise RuntimeError(f"LLM connection/timeout error: {exc}") from exc
+                    raise ProviderError(
+                        f"LLM connection/timeout error: {exc}", retryable=True
+                    ) from exc
 
             time.sleep(min(2.0 ** attempt * 0.5, 4.0))
 
-        raise RuntimeError(f"LLM request failed after retries: {last_err}")
+        raise ProviderError(f"LLM request failed after retries: {last_err}", retryable=True)

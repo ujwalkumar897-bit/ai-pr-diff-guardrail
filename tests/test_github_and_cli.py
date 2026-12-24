@@ -29,15 +29,17 @@ class TestGitHubAndCLI(unittest.TestCase):
             diff_text,
             [{"id": 999, "body": "<!-- guardrail-ai-pr-review -->\nold comment"}],
             {"id": 999},
+            {"id": 777},
         ]
         client._request = MagicMock(side_effect=mock_responses)  # type: ignore[method-assign]
 
-        out = review_pull_request("owner/repo", 42, client=client, publish=True)
+        out = review_pull_request("owner/repo", 42, client=client, publish=True, publish_inline=True)
         self.assertEqual(out["policy"]["status"], "BLOCK")
         self.assertEqual(out["comment_id"], 999)
-        # Verify PATCH was called to update existing comment instead of POST
-        last_call = client._request.call_args_list[-1]
-        self.assertEqual(last_call.args[0], "PATCH")
+        self.assertEqual(out["inline_review_id"], 777)
+        # Verify PATCH was called for summary comment and POST for inline review
+        self.assertEqual(client._request.call_args_list[-2].args[0], "PATCH")
+        self.assertEqual(client._request.call_args_list[-1].args[0], "POST")
 
     def test_cli_rules_list_and_doctor(self) -> None:
         buf = StringIO()
