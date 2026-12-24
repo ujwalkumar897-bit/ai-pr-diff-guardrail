@@ -14,6 +14,12 @@ authors = [{ name = "Ujwal Kumar" }]
 [project.scripts]
 guardrail = "guardrail.cli.main:main"
 
+[tool.setuptools.packages.find]
+include = ["guardrail*"]
+
+[tool.setuptools.package-data]
+guardrail = ["web/*.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

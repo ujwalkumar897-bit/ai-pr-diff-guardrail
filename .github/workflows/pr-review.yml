@@ -18,17 +18,31 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
       - name: Generate PR diff
         run: git diff origin/${{ github.base_ref }}...HEAD > pr.diff
       - name: Run Guardrail Analysis
+        id: analyze
         run: python -m guardrail analyze --diff pr.diff --format markdown --enforce-policy > report.md
       - name: Publish PR Report
-        if: always()
+        if: always() && (steps.analyze.outcome == 'success' || steps.analyze.outcome == 'failure')
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            const body = fs.readFileSync('report.md', 'utf8');
+            let body = '';
+            if (fs.existsSync('report.md')) {
+              body = fs.readFileSync('report.md', 'utf8').trim();
+            }
+            if (!body) {
+              if (steps.analyze.outcome === 'failure') {
+                body = '## Guardrail AI PR Review — `ERROR`\nAnalysis failed before producing a report. Please check the GitHub Actions workflow logs.';
+              } else {
+                core.info('No report content generated; skipping PR comment.');
+                return;
+              }
+            }
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
