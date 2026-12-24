@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 — Context-Aware Security Fixtures & PR Validation
+- Added `detection_context` (`production_code`, `test_fixture`, `eval_dataset`, `documentation`) to `Finding` and Markdown PR reports.
+- Added controlled `EvalDataset` provenance validation (`_validate_eval_dataset_provenance`) so ground-truth vulnerable cases in `evals/datasets/*.json` are classified as `eval_dataset` advisory fixtures while non-eval JSON files and real credential prefixes (`AKIA...`, `ghp_...`, private keys) remain strict `high`/`BLOCK`.
+- Added comment-line filtering for execution rules in `RuleEngine`.
+- Updated `pr-review.yml` to run on PRs targeting `main` and `feat/**`, handle empty diffs safely, and preserve strict non-zero exit codes.
+- Added regression tests in `tests/test_context_and_regressions.py`.
+
 ## 0.4.0 — Enterprise Product Release
 - **Context-Aware Test Fixture Handling**: Differentiated synthetic test-fixture payloads inside `tests/` and `evals/` from production vulnerabilities without globally disabling `possible-secret` or `dangerous-exec`.
 - **Database Migration v4**: Added `repositories`, `findings` (with triage status), and `api_keys` tables with indexed queries and live dashboard aggregations.

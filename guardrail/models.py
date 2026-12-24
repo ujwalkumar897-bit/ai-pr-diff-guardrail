@@ -41,6 +41,13 @@ class DetectionSource(str, Enum):
     AI = "ai"
 
 
+class DetectionContext(str, Enum):
+    PRODUCTION_CODE = "production_code"
+    TEST_FIXTURE = "test_fixture"
+    EVAL_DATASET = "eval_dataset"
+    DOCUMENTATION = "documentation"
+
+
 @dataclass
 class DiffLine:
     """Represents a single added or removed line in a unified diff."""
@@ -84,6 +91,7 @@ class Finding:
     explanation: str = ""
     remediation: str = ""
     validation_status: str = ValidationStatus.POTENTIAL.value
+    detection_context: str = DetectionContext.PRODUCTION_CODE.value
     triage_status: str = TriageStatus.OPEN.value
     rejection_reason: str | None = None
 
@@ -111,6 +119,7 @@ class Finding:
             "suggestion": self.suggestion,
             "evidence": self.evidence,
             "source": self.source,
+            "detection_context": self.detection_context,
             "validation_status": self.validation_status,
             "triage_status": self.triage_status,
         }
