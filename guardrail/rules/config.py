@@ -61,6 +61,8 @@ class PolicyConfig:
     blocked_cwes: list[str] = field(default_factory=list)
     blocked_owasp: list[str] = field(default_factory=list)
     exemptions: list[PolicyExemption] = field(default_factory=list)
+    repo_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
+    branch_overrides: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -96,6 +98,8 @@ class GuardrailConfig:
             blocked_cwes=policy_data.get("blocked_cwes", []),
             blocked_owasp=policy_data.get("blocked_owasp", []),
             exemptions=exemptions,
+            repo_overrides=policy_data.get("repo_overrides", {}),
+            branch_overrides=policy_data.get("branch_overrides", {}),
         )
         return cls(
             disabled_rules=data.get("disabled_rules", []),

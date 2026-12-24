@@ -1,0 +1,8 @@
+diff --git a/app/orders.py b/app/orders.py
+--- a/app/orders.py
++++ b/app/orders.py
+@@ -1,3 +1,5 @@
+ def get_orders_by_user(cursor, email: str):
++    # Dynamic string interpolation in SQL query
++    cursor.execute(f"SELECT id, total FROM orders WHERE email = '{email}'")
++    return cursor.fetchall()

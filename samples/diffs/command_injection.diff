@@ -1,0 +1,7 @@
+diff --git a/app/backup.py b/app/backup.py
+--- a/app/backup.py
++++ b/app/backup.py
+@@ -1,2 +1,4 @@
+ import subprocess
++def run_backup(target_dir: str):
++    subprocess.run(f"tar -czf backup.tar.gz {target_dir}", shell=True)

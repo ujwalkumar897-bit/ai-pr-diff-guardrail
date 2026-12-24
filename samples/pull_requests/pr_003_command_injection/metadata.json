@@ -1,0 +1,10 @@
+{
+  "id": "pr_003_command_injection",
+  "number": 103,
+  "repository": "acme/vulnerable-python-api",
+  "title": "feat: automated archive export tool",
+  "author": "jordan-ops",
+  "source_branch": "feat/archive-export",
+  "target_branch": "main",
+  "commit_sha": "a1b2c3d4e5f60003"
+}

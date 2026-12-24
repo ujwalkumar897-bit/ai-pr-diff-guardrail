@@ -1,0 +1,7 @@
+diff --git a/app/crypto.py b/app/crypto.py
+--- a/app/crypto.py
++++ b/app/crypto.py
+@@ -1,2 +1,4 @@
+ import hashlib
++def hash_api_secret(value: str) -> str:
++    return hashlib.md5(value.encode("utf-8")).hexdigest()

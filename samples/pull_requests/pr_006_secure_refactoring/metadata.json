@@ -1,0 +1,10 @@
+{
+  "id": "pr_006_secure_refactoring",
+  "number": 106,
+  "repository": "acme/secure-python-api",
+  "title": "refactor: switch order lookup to parameterized SQL",
+  "author": "priya-staff",
+  "source_branch": "refactor/safe-sql",
+  "target_branch": "main",
+  "commit_sha": "a1b2c3d4e5f60006"
+}

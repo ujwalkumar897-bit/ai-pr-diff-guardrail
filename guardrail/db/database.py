@@ -1,4 +1,4 @@
-"""SQLite persistence layer with versioned migrations, findings, repositories, API keys, and audit logs."""
+"""SQLite persistence layer with versioned migrations, tenant isolation, findings, and audit logs."""
 
 from __future__ import annotations
 
@@ -127,11 +127,28 @@ _MIGRATIONS: list[tuple[int, str]] = [
         );
         """,
     ),
+    (
+        5,
+        """
+        ALTER TABLE analyses ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+        ALTER TABLE repositories ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+        ALTER TABLE findings ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+        ALTER TABLE audit_logs ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+        ALTER TABLE evaluations ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+        ALTER TABLE policies ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+        ALTER TABLE api_keys ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+
+        CREATE INDEX IF NOT EXISTS idx_analyses_tenant ON analyses(tenant_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_findings_tenant ON findings(tenant_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_repos_tenant ON repositories(tenant_id, name);
+        CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_logs(tenant_id, id DESC);
+        """,
+    ),
 ]
 
 
 class Database:
-    """SQLite repository with migration runner and PostgreSQL-ready schema design."""
+    """SQLite repository with migration runner, tenant isolation, and PostgreSQL-ready design."""
 
     def __init__(self, db_path: str = "guardrail.db") -> None:
         self.db_path = db_path
@@ -192,6 +209,7 @@ class Database:
         metadata: dict[str, Any] | None = None,
         repo_name: str = "local/manual",
         rejected_findings: list[dict[str, Any]] | None = None,
+        tenant_id: str = "default",
     ) -> int:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
@@ -200,8 +218,8 @@ class Database:
                 INSERT INTO analyses (
                     title, risk, files_changed, lines_added, lines_removed,
                     policy_status, summary, findings_json, diff_text, created_at,
-                    correlation_id, metadata_json, repo_name
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    correlation_id, metadata_json, repo_name, tenant_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     title,
@@ -217,6 +235,7 @@ class Database:
                     correlation_id,
                     json.dumps(metadata or {}),
                     repo_name,
+                    tenant_id,
                 ),
             )
             analysis_id = int(cur.lastrowid or 0)
@@ -230,8 +249,8 @@ class Database:
                         id, analysis_id, repo_name, rule, severity, confidence,
                         cwe, owasp, file, line, message, explanation, remediation,
                         evidence, source, validation_status, triage_status,
-                        rejection_reason, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        rejection_reason, created_at, tenant_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         fid,
@@ -253,31 +272,50 @@ class Database:
                         str(f.get("triage_status", "open")),
                         f.get("rejection_reason"),
                         now,
+                        tenant_id,
                     ),
                 )
 
-            conn.execute(
-                """
-                INSERT INTO repositories (name, risk_score, last_commit_sha, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET
-                    risk_score = excluded.risk_score,
-                    updated_at = excluded.updated_at
-                """,
-                (repo_name, risk, (metadata or {}).get("commit_sha", ""), now, now),
-            )
+            existing_repo = conn.execute(
+                "SELECT id FROM repositories WHERE name = ? AND tenant_id = ?",
+                (repo_name, tenant_id),
+            ).fetchone()
+            commit_sha = (metadata or {}).get("commit_sha", "")
+            if existing_repo:
+                conn.execute(
+                    "UPDATE repositories SET risk_score = ?, last_commit_sha = COALESCE(NULLIF(?, ''), last_commit_sha), updated_at = ? "
+                    "WHERE id = ?",
+                    (risk, commit_sha, now, existing_repo["id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO repositories (
+                        name, risk_score, last_commit_sha, created_at, updated_at, tenant_id
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (repo_name, risk, commit_sha, now, now, tenant_id),
+                )
             return analysis_id
 
     def list_analyses(
-        self, limit: int = 25, offset: int = 0, repo_name: str | None = None
+        self,
+        limit: int = 25,
+        offset: int = 0,
+        repo_name: str | None = None,
+        tenant_id: str = "default",
     ) -> list[dict[str, Any]]:
-        where = "WHERE repo_name = ?" if repo_name else ""
-        params: list[Any] = [repo_name] if repo_name else []
+        clauses = ["tenant_id = ?"]
+        params: list[Any] = [tenant_id]
+        if repo_name:
+            clauses.append("repo_name = ?")
+            params.append(repo_name)
         params.extend([limit, offset])
+        where = f"WHERE {' AND '.join(clauses)}"
         with self._connect() as conn:
             rows = conn.execute(
                 f"SELECT id, title, risk, files_changed, lines_added, lines_removed, "
-                f"policy_status, summary, findings_json, created_at, correlation_id, metadata_json, repo_name "
+                f"policy_status, summary, findings_json, created_at, correlation_id, metadata_json, repo_name, tenant_id "
                 f"FROM analyses {where} ORDER BY id DESC LIMIT ? OFFSET ?",
                 params,
             ).fetchall()
@@ -286,6 +324,7 @@ class Database:
                 "id": r["id"],
                 "title": r["title"],
                 "repo_name": r["repo_name"],
+                "tenant_id": r["tenant_id"],
                 "risk": r["risk"],
                 "files_changed": r["files_changed"],
                 "lines_added": r["lines_added"],
@@ -300,15 +339,21 @@ class Database:
             for r in rows
         ]
 
-    def get_analysis(self, analysis_id: int) -> dict[str, Any] | None:
+    def get_analysis(
+        self, analysis_id: int, tenant_id: str = "default"
+    ) -> dict[str, Any] | None:
         with self._connect() as conn:
-            r = conn.execute("SELECT * FROM analyses WHERE id = ?", (analysis_id,)).fetchone()
+            r = conn.execute(
+                "SELECT * FROM analyses WHERE id = ? AND tenant_id = ?",
+                (analysis_id, tenant_id),
+            ).fetchone()
         if r is None:
             return None
         return {
             "id": r["id"],
             "title": r["title"],
             "repo_name": r["repo_name"],
+            "tenant_id": r["tenant_id"],
             "risk": r["risk"],
             "files_changed": r["files_changed"],
             "lines_added": r["lines_added"],
@@ -332,9 +377,10 @@ class Database:
         validation_status: str | None = None,
         triage_status: str | None = None,
         search: str | None = None,
+        tenant_id: str = "default",
     ) -> list[dict[str, Any]]:
-        clauses: list[str] = []
-        params: list[Any] = []
+        clauses: list[str] = ["tenant_id = ?"]
+        params: list[Any] = [tenant_id]
         if severity:
             clauses.append("severity = ?")
             params.append(severity)
@@ -355,7 +401,7 @@ class Database:
             like = f"%{search}%"
             params.extend([like, like, like, like])
 
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        where = f"WHERE {' AND '.join(clauses)}"
         params.extend([limit, offset])
         with self._connect() as conn:
             rows = conn.execute(
@@ -364,11 +410,13 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def update_finding_status(self, finding_id: str, triage_status: str) -> bool:
+    def update_finding_status(
+        self, finding_id: str, triage_status: str, tenant_id: str = "default"
+    ) -> bool:
         with self._connect() as conn:
             cur = conn.execute(
-                "UPDATE findings SET triage_status = ? WHERE id = ?",
-                (triage_status, finding_id),
+                "UPDATE findings SET triage_status = ? WHERE id = ? AND tenant_id = ?",
+                (triage_status, finding_id, tenant_id),
             )
             return cur.rowcount > 0
 
@@ -381,53 +429,82 @@ class Database:
         status: str = "active",
         open_prs: int = 0,
         config: dict[str, Any] | None = None,
+        tenant_id: str = "default",
     ) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO repositories (
-                    name, default_branch, last_commit_sha, risk_score,
-                    status, open_prs, config_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET
-                    default_branch = excluded.default_branch,
-                    last_commit_sha = COALESCE(NULLIF(excluded.last_commit_sha, ''), repositories.last_commit_sha),
-                    risk_score = excluded.risk_score,
-                    status = excluded.status,
-                    open_prs = excluded.open_prs,
-                    config_json = excluded.config_json,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    name,
-                    default_branch,
-                    last_commit_sha,
-                    risk_score,
-                    status,
-                    open_prs,
-                    json.dumps(config or {}),
-                    now,
-                    now,
-                ),
-            )
-            row = conn.execute("SELECT * FROM repositories WHERE name = ?", (name,)).fetchone()
+            existing = conn.execute(
+                "SELECT id FROM repositories WHERE name = ? AND tenant_id = ?",
+                (name, tenant_id),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE repositories SET
+                        default_branch = ?,
+                        last_commit_sha = COALESCE(NULLIF(?, ''), last_commit_sha),
+                        risk_score = ?,
+                        status = ?,
+                        open_prs = ?,
+                        config_json = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        default_branch,
+                        last_commit_sha,
+                        risk_score,
+                        status,
+                        open_prs,
+                        json.dumps(config or {}),
+                        now,
+                        existing["id"],
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO repositories (
+                        name, default_branch, last_commit_sha, risk_score,
+                        status, open_prs, config_json, created_at, updated_at, tenant_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        name,
+                        default_branch,
+                        last_commit_sha,
+                        risk_score,
+                        status,
+                        open_prs,
+                        json.dumps(config or {}),
+                        now,
+                        now,
+                        tenant_id,
+                    ),
+                )
+            row = conn.execute(
+                "SELECT * FROM repositories WHERE name = ? AND tenant_id = ?",
+                (name, tenant_id),
+            ).fetchone()
         return self._format_repo(row)
 
-    def list_repositories(self, search: str | None = None) -> list[dict[str, Any]]:
+    def list_repositories(
+        self, search: str | None = None, tenant_id: str = "default"
+    ) -> list[dict[str, Any]]:
         with self._connect() as conn:
             if search:
                 rows = conn.execute(
                     "SELECT r.*, COUNT(a.id) AS review_count FROM repositories r "
-                    "LEFT JOIN analyses a ON a.repo_name = r.name "
-                    "WHERE r.name LIKE ? GROUP BY r.id ORDER BY r.updated_at DESC",
-                    (f"%{search}%",),
+                    "LEFT JOIN analyses a ON a.repo_name = r.name AND a.tenant_id = r.tenant_id "
+                    "WHERE r.tenant_id = ? AND r.name LIKE ? GROUP BY r.id ORDER BY r.updated_at DESC",
+                    (tenant_id, f"%{search}%"),
                 ).fetchall()
             else:
                 rows = conn.execute(
                     "SELECT r.*, COUNT(a.id) AS review_count FROM repositories r "
-                    "LEFT JOIN analyses a ON a.repo_name = r.name "
-                    "GROUP BY r.id ORDER BY r.updated_at DESC"
+                    "LEFT JOIN analyses a ON a.repo_name = r.name AND a.tenant_id = r.tenant_id "
+                    "WHERE r.tenant_id = ? GROUP BY r.id ORDER BY r.updated_at DESC",
+                    (tenant_id,),
                 ).fetchall()
         return [self._format_repo(r) for r in rows]
 
@@ -437,7 +514,7 @@ class Database:
         d["config"] = json.loads(d.pop("config_json", "{}") or "{}")
         return d
 
-    def save_evaluation(self, report: dict[str, Any]) -> int:
+    def save_evaluation(self, report: dict[str, Any], tenant_id: str = "default") -> int:
         m = report["metrics"]
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
@@ -445,8 +522,8 @@ class Database:
                 """
                 INSERT INTO evaluations (
                     dataset_version, guardrail_version, precision, recall, f1,
-                    fpr, severity_accuracy, evidence_accuracy, report_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    fpr, severity_accuracy, evidence_accuracy, report_json, created_at, tenant_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     report["dataset_version"],
@@ -459,17 +536,20 @@ class Database:
                     m["evidence_accuracy"],
                     json.dumps(report),
                     now,
+                    tenant_id,
                 ),
             )
             return int(cur.lastrowid or 0)
 
-    def list_evaluations(self, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
+    def list_evaluations(
+        self, limit: int = 20, offset: int = 0, tenant_id: str = "default"
+    ) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT id, dataset_version, guardrail_version, precision, recall, f1, fpr, "
                 "severity_accuracy, evidence_accuracy, report_json, created_at "
-                "FROM evaluations ORDER BY id DESC LIMIT ? OFFSET ?",
-                (limit, offset),
+                "FROM evaluations WHERE tenant_id = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+                (tenant_id, limit, offset),
             ).fetchall()
         results = []
         for r in rows:
@@ -483,46 +563,69 @@ class Database:
             results.append(item)
         return results
 
-    def save_policy(self, name: str, version: str, config: dict[str, Any]) -> None:
+    def save_policy(
+        self, name: str, version: str, config: dict[str, Any], tenant_id: str = "default"
+    ) -> None:
         now = datetime.now(timezone.utc).isoformat()
+        key_name = name if tenant_id == "default" else f"{tenant_id}:{name}"
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO policies (name, version, config_json, updated_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO policies (name, version, config_json, updated_at, tenant_id)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(name) DO UPDATE SET
                     version = excluded.version,
                     config_json = excluded.config_json,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at,
+                    tenant_id = excluded.tenant_id
                 """,
-                (name, version, json.dumps(config), now),
+                (key_name, version, json.dumps(config), now, tenant_id),
             )
 
-    def get_policy(self, name: str = "default") -> dict[str, Any] | None:
+    def get_policy(
+        self, name: str = "default", tenant_id: str = "default"
+    ) -> dict[str, Any] | None:
+        key_name = name if tenant_id == "default" else f"{tenant_id}:{name}"
         with self._connect() as conn:
-            r = conn.execute("SELECT * FROM policies WHERE name = ?", (name,)).fetchone()
+            r = conn.execute(
+                "SELECT * FROM policies WHERE name = ? AND tenant_id = ?",
+                (key_name, tenant_id),
+            ).fetchone()
         if r is None:
             return None
         return {
-            "name": r["name"],
+            "name": name,
             "version": r["version"],
             "config": json.loads(r["config_json"]),
             "updated_at": r["updated_at"],
         }
 
-    def record_audit(self, actor: str, action: str, resource: str, detail: str = "") -> None:
+    def record_audit(
+        self,
+        actor: str,
+        action: str,
+        resource: str,
+        detail: str = "",
+        tenant_id: str = "default",
+    ) -> None:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO audit_logs (actor, action, resource, detail, created_at) VALUES (?, ?, ?, ?, ?)",
-                (actor, action, resource, detail, now),
+                "INSERT INTO audit_logs (actor, action, resource, detail, created_at, tenant_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (actor, action, resource, detail, now, tenant_id),
             )
 
     def list_audit_logs(
-        self, limit: int = 50, offset: int = 0, search: str | None = None, action: str | None = None
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        search: str | None = None,
+        action: str | None = None,
+        tenant_id: str = "default",
     ) -> list[dict[str, Any]]:
-        clauses: list[str] = []
-        params: list[Any] = []
+        clauses: list[str] = ["tenant_id = ?"]
+        params: list[Any] = [tenant_id]
         if action:
             clauses.append("action = ?")
             params.append(action)
@@ -530,7 +633,7 @@ class Database:
             clauses.append("(actor LIKE ? OR action LIKE ? OR resource LIKE ? OR detail LIKE ?)")
             like = f"%{search}%"
             params.extend([like, like, like, like])
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        where = f"WHERE {' AND '.join(clauses)}"
         params.extend([limit, offset])
         with self._connect() as conn:
             rows = conn.execute(
@@ -539,50 +642,79 @@ class Database:
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def create_api_key(self, name: str, key_prefix: str, key_hash: str, role: str) -> int:
+    def create_api_key(
+        self,
+        name: str,
+        key_prefix: str,
+        key_hash: str,
+        role: str,
+        tenant_id: str = "default",
+    ) -> int:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             cur = conn.execute(
-                "INSERT INTO api_keys (name, key_prefix, key_hash, role, created_at) VALUES (?, ?, ?, ?, ?)",
-                (name, key_prefix, key_hash, role, now),
+                "INSERT INTO api_keys (name, key_prefix, key_hash, role, created_at, tenant_id) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (name, key_prefix, key_hash, role, now, tenant_id),
             )
             return int(cur.lastrowid or 0)
 
-    def list_api_keys(self) -> list[dict[str, Any]]:
+    def list_api_keys(self, tenant_id: str = "default") -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT id, name, key_prefix, role, created_at, revoked_at FROM api_keys ORDER BY id DESC"
+                "SELECT id, name, key_prefix, role, tenant_id, created_at, revoked_at "
+                "FROM api_keys WHERE tenant_id = ? ORDER BY id DESC",
+                (tenant_id,),
             ).fetchall()
         return [dict(r) for r in rows]
 
-    def get_active_api_key_hashes(self) -> dict[str, str]:
+    def get_active_api_key_records(self) -> dict[str, tuple[str, str]]:
+        """Return mapping of key_hash -> (role, tenant_id) for all active DB keys."""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT key_hash, role FROM api_keys WHERE revoked_at IS NULL"
+                "SELECT key_hash, role, tenant_id FROM api_keys WHERE revoked_at IS NULL"
             ).fetchall()
-        return {r["key_hash"]: r["role"] for r in rows}
+        return {r["key_hash"]: (r["role"], r["tenant_id"]) for r in rows}
 
-    def revoke_api_key(self, key_id: int) -> bool:
+    def revoke_api_key(self, key_id: int, tenant_id: str = "default") -> bool:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             cur = conn.execute(
-                "UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
-                (now, key_id),
+                "UPDATE api_keys SET revoked_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL",
+                (now, key_id, tenant_id),
             )
             return cur.rowcount > 0
 
-    def get_dashboard_stats(self) -> dict[str, Any]:
+    def get_dashboard_stats(
+        self, tenant_id: str = "default", days: int | None = None
+    ) -> dict[str, Any]:
         """Compute live operational dashboard statistics from persisted tables."""
+        cutoff_sql = ""
+        params_scans: list[Any] = [tenant_id]
+        params_findings: list[Any] = [tenant_id]
+        if days is not None and days > 0:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+            cutoff_sql = " AND created_at >= ?"
+            params_scans.append(cutoff)
+            params_findings.append(cutoff)
+
         with self._connect() as conn:
-            repo_count = conn.execute("SELECT COUNT(*) FROM repositories").fetchone()[0]
+            repo_count = conn.execute(
+                "SELECT COUNT(*) FROM repositories WHERE tenant_id = ?", (tenant_id,)
+            ).fetchone()[0]
             scan_rows = conn.execute(
-                "SELECT id, policy_status, risk, metadata_json, created_at, repo_name FROM analyses ORDER BY id DESC"
+                f"SELECT id, policy_status, risk, metadata_json, created_at, repo_name "
+                f"FROM analyses WHERE tenant_id = ?{cutoff_sql} ORDER BY id DESC",
+                params_scans,
             ).fetchall()
             finding_rows = conn.execute(
-                "SELECT severity, validation_status, triage_status FROM findings"
+                f"SELECT severity, validation_status, triage_status "
+                f"FROM findings WHERE tenant_id = ?{cutoff_sql}",
+                params_findings,
             ).fetchall()
             latest_eval = conn.execute(
-                "SELECT f1, precision, recall, fpr FROM evaluations ORDER BY id DESC LIMIT 1"
+                "SELECT f1, precision, recall, fpr FROM evaluations WHERE tenant_id = ? ORDER BY id DESC LIMIT 1",
+                (tenant_id,),
             ).fetchone()
 
         total_scans = len(scan_rows)
@@ -612,10 +744,13 @@ class Database:
                 sev_dist[sev] = sev_dist.get(sev, 0) + 1
 
         return {
+            "is_demo": False,
+            "tenant_id": tenant_id,
             "total_repositories": repo_count,
             "pull_requests_reviewed": total_scans,
             "total_findings": active_findings,
             "critical_findings": sev_dist["critical"],
+            "high_findings": sev_dist["high"],
             "blocked_pull_requests": blocked_prs,
             "ai_success_rate": round(ai_ok / ai_total, 4) if ai_total else 1.0,
             "avg_review_latency_ms": round(total_latency / total_scans, 2) if total_scans else 0.0,

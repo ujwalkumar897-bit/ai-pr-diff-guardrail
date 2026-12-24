@@ -1,0 +1,8 @@
+diff --git a/app/gateway.py b/app/gateway.py
+--- a/app/gateway.py
++++ b/app/gateway.py
+@@ -1,2 +1,5 @@
+ import requests
++API_KEY = "sk_test_synthetic_demo_key_000000"
++def ping():
++    return requests.get("https://gateway.internal/health", verify=False)

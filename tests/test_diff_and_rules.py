@@ -99,6 +99,37 @@ class TestDiffAndRules(unittest.TestCase):
         prod_res = analyze_diff(prod_diff)
         self.assertEqual(prod_res.risk, "high")
 
+    def test_xss_detection_and_diff_edge_cases(self) -> None:
+        xss_diff = (
+            "diff --git a/ui/widget.tsx b/ui/widget.tsx\n"
+            "--- a/ui/widget.tsx\n"
+            "+++ b/ui/widget.tsx\n"
+            "@@ -1,1 +1,2 @@\n"
+            "+el.innerHTML = userBio;\n"
+        )
+        res = analyze_diff(xss_diff)
+        self.assertEqual(res.findings[0].rule, "xss-risk")
+        self.assertEqual(res.findings[0].cwe, "CWE-79")
+
+        edge_diff = (
+            "diff --git a/old.py b/new.py\n"
+            "similarity index 100%\n"
+            "rename from old.py\n"
+            "rename to new.py\n"
+            "diff --git a/assets/logo.png b/assets/logo.png\n"
+            "Binary files a/assets/logo.png and b/assets/logo.png differ\n"
+            "diff --git a/dead.py b/dead.py\n"
+            "deleted file mode 100644\n"
+            "--- a/dead.py\n"
+            "+++ /dev/null\n"
+            "@@ -1,1 +0,0 @@\n"
+            "-x = 1\n"
+        )
+        parsed = parse_unified_diff(edge_diff)
+        self.assertEqual([f.status for f in parsed], ["renamed", "binary", "deleted"])
+        self.assertTrue(parsed[1].is_binary)
+        self.assertEqual(analyze_diff("").files_changed, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

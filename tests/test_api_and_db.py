@@ -21,7 +21,7 @@ class TestAPIAndDB(unittest.TestCase):
     def test_frontend_serves_html(self) -> None:
         resp = self.client.get("/")
         self.assertEqual(resp.status_code, 200)
-        self.assertIn("Guardrail AI", resp.text)
+        self.assertIn("Guardrail", resp.text)
 
     def test_health_and_ready_endpoints(self) -> None:
         self.assertEqual(self.client.get("/api/v1/health").status_code, 200)
@@ -195,21 +195,22 @@ class TestAPIAndDB(unittest.TestCase):
         )
 
     def test_frontend_contains_all_enterprise_sections(self) -> None:
-        html = self.client.get("/").text
-        for view_id in (
-            "view-overview",
-            "view-repositories",
-            "view-prs",
-            "view-findings",
-            "view-aireviews",
-            "view-evals",
-            "view-benchmarks",
-            "view-policies",
-            "view-audit",
-            "view-integrations",
-            "view-settings",
+        app_tsx = Path("frontend/src/App.tsx").read_text(encoding="utf-8")
+        for nav_id in (
+            "overview",
+            "repositories",
+            "prs",
+            "aireviews",
+            "findings",
+            "evals",
+            "benchmarks",
+            "policies",
+            "audit",
+            "integrations",
+            "docs",
+            "settings",
         ):
-            self.assertIn(view_id, html)
+            self.assertIn(f"id: '{nav_id}'", app_tsx)
 
     def test_frontend_javascript_syntax_valid(self) -> None:
         import shutil
@@ -218,7 +219,7 @@ class TestAPIAndDB(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node not installed")
-        html = self.client.get("/").text
+        html = Path("guardrail/web/index.html").read_text(encoding="utf-8")
         js = html.split("<script>")[1].split("</script>")[0]
         with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
             tf.write(js)
@@ -228,6 +229,48 @@ class TestAPIAndDB(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
         finally:
             Path(path).unlink(missing_ok=True)
+
+    def test_tenant_isolation_and_date_range_stats(self) -> None:
+        secured = TestClient(
+            create_app(
+                db_path=self.db_path,
+                api_keys={"key-a": ("reviewer", "tenant-a"), "key-b": ("viewer", "tenant-b")},
+                dev_mode=False,
+            )
+        )
+        diff = (
+            "diff --git a/app/db.py b/app/db.py\n"
+            "--- a/app/db.py\n"
+            "+++ b/app/db.py\n"
+            "@@ -1,1 +1,2 @@\n"
+            "+cursor.execute(f'SELECT * FROM t WHERE id={x}')\n"
+        )
+        post = secured.post(
+            "/api/v1/analyze",
+            json={"title": "Tenant A PR", "diff": diff},
+            headers={"X-API-Key": "key-a"},
+        )
+        self.assertEqual(post.status_code, 200)
+        aid = post.json()["id"]
+
+        # Tenant B cannot see Tenant A's analysis, findings, or spoof X-Tenant-ID
+        self.assertEqual(
+            secured.get("/api/v1/analyses", headers={"X-API-Key": "key-b"}).json()["items"],
+            [],
+        )
+        self.assertEqual(
+            secured.get(f"/api/v1/analyses/{aid}", headers={"X-API-Key": "key-b"}).status_code,
+            404,
+        )
+        self.assertEqual(
+            secured.get(
+                "/api/v1/analyses",
+                headers={"X-API-Key": "key-b", "X-Tenant-ID": "tenant-a"},
+            ).status_code,
+            403,
+        )
+        stats_a = secured.get("/api/v1/dashboard/stats?days=7", headers={"X-API-Key": "key-a"}).json()
+        self.assertEqual(stats_a["pull_requests_reviewed"], 1)
 
 
 if __name__ == "__main__":

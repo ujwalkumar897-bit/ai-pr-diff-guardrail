@@ -1,0 +1,73 @@
+{
+  "pr_001_sql_injection": {
+    "risk": "high",
+    "status": "BLOCK",
+    "exit_code": 1,
+    "reasons": [
+      "high findings (1) > max_high (0)",
+      "finding severity 'high' meets/exceeds fail_on_risk 'high'"
+    ]
+  },
+  "pr_002_hardcoded_secrets": {
+    "risk": "high",
+    "status": "BLOCK",
+    "exit_code": 1,
+    "reasons": [
+      "high findings (2) > max_high (0)",
+      "finding severity 'high' meets/exceeds fail_on_risk 'high'"
+    ]
+  },
+  "pr_003_command_injection": {
+    "risk": "critical",
+    "status": "BLOCK",
+    "exit_code": 1,
+    "reasons": [
+      "critical findings (1) > max_critical (0)",
+      "high findings (1) > max_high (0)",
+      "finding severity 'critical' meets/exceeds fail_on_risk 'high'"
+    ]
+  },
+  "pr_004_weak_authentication": {
+    "risk": "high",
+    "status": "BLOCK",
+    "exit_code": 1,
+    "reasons": [
+      "high findings (1) > max_high (0)",
+      "finding severity 'high' meets/exceeds fail_on_risk 'high'"
+    ]
+  },
+  "pr_005_insecure_crypto": {
+    "risk": "medium",
+    "status": "WARN",
+    "exit_code": 0,
+    "reasons": [
+      "Non-blocking advisory findings detected (production_code=1)."
+    ]
+  },
+  "pr_006_secure_refactoring": {
+    "risk": "low",
+    "status": "PASS",
+    "exit_code": 0,
+    "reasons": [
+      "All quality checks passed."
+    ]
+  },
+  "pr_007_path_traversal": {
+    "risk": "high",
+    "status": "BLOCK",
+    "exit_code": 1,
+    "reasons": [
+      "high findings (1) > max_high (0)",
+      "finding severity 'high' meets/exceeds fail_on_risk 'high'"
+    ]
+  },
+  "pr_008_unsafe_deserialization": {
+    "risk": "high",
+    "status": "BLOCK",
+    "exit_code": 1,
+    "reasons": [
+      "high findings (1) > max_high (0)",
+      "finding severity 'high' meets/exceeds fail_on_risk 'high'"
+    ]
+  }
+}

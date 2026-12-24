@@ -204,6 +204,19 @@ BUILTIN_RULES: list[RuleDefinition] = [
         validation_status=ValidationStatus.POTENTIAL.value,
     ),
     RuleDefinition(
+        rule_id="xss-risk",
+        pattern=re.compile(
+            r"(?i)(\.innerHTML\s*=|document\.write\s*\(|dangerouslySetInner[H]TML|render_template_string\s*\(\s*f['\"])"
+        ),
+        severity=Severity.HIGH.value,
+        message="Potential Cross-Site Scripting (XSS) via unescaped HTML sink",
+        suggestion="Use textContent, framework auto-escaping, or sanitize HTML with DOMPurify.",
+        cwe="CWE-79",
+        owasp="A03:2021-Injection",
+        confidence=0.86,
+        validation_status=ValidationStatus.POTENTIAL.value,
+    ),
+    RuleDefinition(
         rule_id="unfinished-change",
         pattern=re.compile(r"\b(TODO|FIXME|XXX|HACK)\b"),
         severity=Severity.LOW.value,
@@ -218,7 +231,8 @@ BUILTIN_RULES: list[RuleDefinition] = [
 
 _AUTH_PATH_RE = re.compile(r"(?i)(auth|permission|rbac|acl|security|login|session)")
 _TEST_PATH_RE = re.compile(r"(?i)(test_|_test\.|\.test\.|\.spec\.|tests/)")
-_EVAL_DATASET_PATH_RE = re.compile(r"^evals/datasets/[A-Za-z0-9_.-]+\.json$")
+_EVAL_DATASET_PATH_RE = re.compile(r"^(evals|samples)/datasets/[A-Za-z0-9_.-]+\.json$")
+_SAMPLE_REPO_PATH_RE = re.compile(r"^samples/(repositories|pull_requests|diffs|expected_results)/")
 _DOC_PATH_RE = re.compile(r"(?i)(\.md$|^docs/)")
 _SYNTHETIC_SECRET_RE = re.compile(
     r"(?i)(^\s*['\"]\+|dummy|example|placeholder|synthetic|fixture|sk_live_secret|sk_test_|12345|987654|999)"
@@ -306,8 +320,11 @@ def _classify_detection_context(
             return DetectionContext.PRODUCTION_CODE.value
         return DetectionContext.DOCUMENTATION.value
 
-    if _TEST_PATH_RE.search(file_path):
-        if stripped.startswith(('"+', "'+", 'f"+', "f'+")) or '"diff"' in stripped:
+    if _TEST_PATH_RE.search(file_path) or _SAMPLE_REPO_PATH_RE.match(file_path.replace("\\", "/")):
+        if stripped.startswith(('"+', "'+", 'f"+', "f'+")) or '"diff"' in stripped or _SAMPLE_REPO_PATH_RE.match(file_path.replace("\\", "/")):
+            if rule_id == "possible-secret" and not _SYNTHETIC_SECRET_RE.search(stripped):
+                return DetectionContext.PRODUCTION_CODE.value
+            return DetectionContext.TEST_FIXTURE.value
             return DetectionContext.TEST_FIXTURE.value
         if rule_id == "possible-secret":
             return (
@@ -381,7 +398,7 @@ class RuleEngine:
         has_test_changes = any(_TEST_PATH_RE.search(fd.path) for fd in file_diffs)
 
         for fd in file_diffs:
-            if self._is_ignored(fd.path):
+            if fd.is_binary or self._is_ignored(fd.path):
                 continue
             active_files += 1
             total_added += len(fd.added_lines)
@@ -439,6 +456,12 @@ class RuleEngine:
                         confidence=0.45 if is_non_prod else rule.confidence,
                         cwe=rule.cwe,
                         owasp=rule.owasp,
+                        category="quality" if rule.rule_id == "unfinished-change" else "security",
+                        impact=(
+                            "Advisory non-production fixture match."
+                            if is_non_prod
+                            else f"May expose {rule.cwe or rule.rule_id} risk if reachable in production."
+                        ),
                         message=rule.message,
                         explanation=explanation,
                         remediation=rule.suggestion,

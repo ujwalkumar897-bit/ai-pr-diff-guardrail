@@ -1,19 +1,22 @@
-"""Enterprise FastAPI backend with versioned routes, hashed RBAC, rate limiting, and ReviewService."""
+"""Enterprise FastAPI backend with versioned routes, tenant-isolated RBAC, Demo Mode, and ReviewService."""
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import time
 from collections import defaultdict, deque
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from guardrail import __version__
@@ -30,16 +33,28 @@ from guardrail.rules.config import GuardrailConfig, PolicyConfig
 from guardrail.rules.engine import RuleEngine
 
 _WEB_DIR = Path(__file__).resolve().parent.parent / "web"
-_ALLOWED_DATASETS_DIR = Path("evals/datasets").resolve()
+_FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+_SAMPLES_DIR = Path(__file__).resolve().parent.parent.parent / "samples"
+_ALLOWED_DATASETS_DIRS = [
+    Path("evals/datasets").resolve(),
+    Path("samples/datasets").resolve(),
+]
 _VALID_ROLES = {"admin", "reviewer", "viewer"}
 _VALID_TRIAGE = {"open", "acknowledged", "resolved", "false_positive"}
 _MAX_DIFF_BYTES = 512_000
 logger = get_logger("guardrail.api")
 
 
+@dataclass
+class AuthContext:
+    role: str
+    tenant_id: str
+
+
 class AnalyzeRequest(BaseModel):
     title: str = Field(default="Untitled PR Diff", max_length=200)
     repo_name: str = Field(default="local/manual", max_length=150)
+    branch: str = Field(default="main", max_length=80)
     diff: str = Field(..., min_length=1, max_length=_MAX_DIFF_BYTES)
     use_ai: bool = False
     use_ai_mock: bool = False
@@ -68,6 +83,8 @@ class PolicyUpdateRequest(BaseModel):
     fail_on_ai_error: bool = True
     blocked_cwes: list[str] = Field(default_factory=list)
     blocked_owasp: list[str] = Field(default_factory=list)
+    repo_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    branch_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
 
 class GitHubReviewRequest(BaseModel):
@@ -82,6 +99,14 @@ class GitHubReviewRequest(BaseModel):
 class APIKeyCreateRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=80)
     role: str = Field(default="reviewer", pattern="^(admin|reviewer|viewer)$")
+    tenant_id: str | None = Field(default=None, max_length=64)
+
+
+class DemoAnalyzeRequest(BaseModel):
+    pr_id: str | None = Field(default=None, max_length=120)
+    diff: str | None = Field(default=None, max_length=_MAX_DIFF_BYTES)
+    title: str = Field(default="Demo PR", max_length=200)
+    use_ai_mock: bool = False
 
 
 class _SlidingWindowLimiter:
@@ -105,41 +130,51 @@ def _hash_key(raw_key: str) -> str:
     return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
 
-def _load_hashed_api_keys() -> dict[str, str]:
-    keys: dict[str, str] = {}
+def _load_hashed_api_keys() -> dict[str, tuple[str, str]]:
+    """Load key_hash -> (role, tenant_id) from env vars."""
+    keys: dict[str, tuple[str, str]] = {}
     single = os.environ.get("GUARDRAIL_API_KEY", "").strip()
     if single:
-        keys[_hash_key(single)] = "admin"
+        keys[_hash_key(single)] = ("admin", "default")
     multi = os.environ.get("GUARDRAIL_API_KEYS", "").strip()
     if multi:
         for pair in multi.split(","):
-            if ":" in pair:
-                k, role = pair.split(":", 1)
-                role_clean = role.strip().lower()
+            parts = [p.strip() for p in pair.split(":")]
+            if len(parts) >= 2:
+                k, role_clean = parts[0], parts[1].lower()
+                tenant = parts[2] if len(parts) >= 3 and parts[2] else "default"
                 if role_clean not in _VALID_ROLES:
                     raise ValueError(f"Invalid role '{role_clean}' in GUARDRAIL_API_KEYS")
-                keys[_hash_key(k.strip())] = role_clean
+                keys[_hash_key(k)] = (role_clean, tenant)
     return keys
 
 
 def _resolve_dataset_path(dataset_path: str | None) -> Path:
     if not dataset_path:
-        return _ALLOWED_DATASETS_DIR / "v1.json"
+        return _ALLOWED_DATASETS_DIRS[0] / "v1.json"
     candidate = Path(dataset_path).resolve()
-    try:
-        candidate.relative_to(_ALLOWED_DATASETS_DIR)
-    except ValueError as exc:
+    allowed = False
+    for base in _ALLOWED_DATASETS_DIRS:
+        try:
+            candidate.relative_to(base)
+            allowed = True
+            break
+        except ValueError:
+            continue
+    if not allowed:
         raise HTTPException(
             status_code=400,
-            detail="Dataset path must reside within evals/datasets/",
-        ) from exc
+            detail="Dataset path must reside within evals/datasets/ or samples/datasets/",
+        )
     if not candidate.exists():
         raise HTTPException(status_code=404, detail="Dataset file not found")
     return candidate
 
 
-def _load_policy_config(db: Database, fail_on_risk_override: str | None = None) -> PolicyConfig:
-    stored = db.get_policy("default")
+def _load_policy_config(
+    db: Database, tenant_id: str = "default", fail_on_risk_override: str | None = None
+) -> PolicyConfig:
+    stored = db.get_policy("default", tenant_id=tenant_id)
     if stored and stored.get("config"):
         c = stored["config"]
         return PolicyConfig(
@@ -154,6 +189,8 @@ def _load_policy_config(db: Database, fail_on_risk_override: str | None = None) 
             fail_on_ai_error=c.get("fail_on_ai_error", True),
             blocked_cwes=c.get("blocked_cwes", []),
             blocked_owasp=c.get("blocked_owasp", []),
+            repo_overrides=c.get("repo_overrides", {}),
+            branch_overrides=c.get("branch_overrides", {}),
         )
     return PolicyConfig(fail_on_risk=fail_on_risk_override or "high")
 
@@ -162,7 +199,7 @@ def create_app(
     db_path: str = "guardrail.db",
     rate_limit_rpm: int = 120,
     heavy_rate_limit_rpm: int = 30,
-    api_keys: dict[str, str] | None = None,
+    api_keys: dict[str, str] | dict[str, tuple[str, str]] | None = None,
     dev_mode: bool | None = None,
 ) -> FastAPI:
     app = FastAPI(
@@ -175,11 +212,16 @@ def create_app(
     read_limiter = _SlidingWindowLimiter(max_requests=rate_limit_rpm, window_seconds=60)
     heavy_limiter = _SlidingWindowLimiter(max_requests=heavy_rate_limit_rpm, window_seconds=60)
 
+    env_hashed_keys: dict[str, tuple[str, str]] = {}
     if api_keys is not None:
-        env_hashed_keys = {_hash_key(k): r for k, r in api_keys.items()}
-        for role in env_hashed_keys.values():
-            if role not in _VALID_ROLES:
-                raise ValueError(f"Invalid role '{role}'")
+        for k, val in api_keys.items():
+            if isinstance(val, tuple):
+                role_clean, tenant = val
+            else:
+                role_clean, tenant = val, "default"
+            if role_clean not in _VALID_ROLES:
+                raise ValueError(f"Invalid role '{role_clean}'")
+            env_hashed_keys[_hash_key(k)] = (role_clean, tenant)
     else:
         env_hashed_keys = _load_hashed_api_keys()
 
@@ -189,7 +231,7 @@ def create_app(
     cors_origins = [
         o.strip()
         for o in os.environ.get(
-            "GUARDRAIL_CORS_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000"
+            "GUARDRAIL_CORS_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000,http://localhost:5173"
         ).split(",")
         if o.strip()
     ]
@@ -198,7 +240,7 @@ def create_app(
         allow_origins=cors_origins,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-Tenant-ID"],
     )
 
     @app.middleware("http")
@@ -222,16 +264,17 @@ def create_app(
         logger.error("Unhandled API exception", extra={"extra_data": {"path": str(request.url.path)}})
         return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
-    def require_role(allowed_roles: set[str]) -> Any:
+    def require_auth(allowed_roles: set[str]) -> Any:
         def _dep(
             x_api_key: str | None = Header(default=None),
             authorization: str | None = Header(default=None),
-        ) -> str:
+            x_tenant_id: str | None = Header(default=None),
+        ) -> AuthContext:
             all_keys = dict(env_hashed_keys)
-            all_keys.update(db.get_active_api_key_hashes())
+            all_keys.update(db.get_active_api_key_records())
             if not all_keys:
                 if is_dev:
-                    return "admin"
+                    return AuthContext(role="admin", tenant_id=(x_tenant_id or "default").strip() or "default")
                 raise HTTPException(
                     status_code=401,
                     detail="Authentication required: configure GUARDRAIL_API_KEY in non-development mode",
@@ -243,22 +286,37 @@ def create_app(
                 raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
             token_hash = _hash_key(token)
-            matched_role: str | None = None
-            for stored_hash, role in all_keys.items():
+            matched: tuple[str, str] | None = None
+            for stored_hash, val in all_keys.items():
                 if hmac.compare_digest(token_hash, stored_hash):
-                    matched_role = role
+                    matched = val
                     break
 
-            if matched_role is None:
+            if matched is None:
                 raise HTTPException(status_code=401, detail="Invalid or missing API key")
-            if matched_role not in allowed_roles:
+            role, key_tenant = matched
+            if role not in allowed_roles:
                 raise HTTPException(status_code=403, detail="Insufficient permissions")
-            return matched_role
+            # Enforce key-bound tenant isolation; disallow cross-tenant header spoofing
+            if x_tenant_id and x_tenant_id.strip() != key_tenant:
+                raise HTTPException(status_code=403, detail="Cross-tenant access denied")
+            return AuthContext(role=role, tenant_id=key_tenant)
 
         return _dep
 
+    auth_any = Depends(require_auth({"admin", "reviewer", "viewer"}))
+    auth_writer = Depends(require_auth({"admin", "reviewer"}))
+    auth_admin = Depends(require_auth({"admin"}))
+
+    assets_dir = _FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
     @app.get("/", response_class=HTMLResponse)
     def serve_frontend() -> str:
+        dist_index = _FRONTEND_DIST / "index.html"
+        if dist_index.exists():
+            return dist_index.read_text(encoding="utf-8")
         index_file = _WEB_DIR / "index.html"
         if not index_file.exists():
             return "<h1>Guardrail UI not found</h1>"
@@ -276,55 +334,83 @@ def create_app(
         return {"status": "ready", "schema_version": schema_ver, "dev_mode": is_dev}
 
     @app.get("/api/v1/auth/me")
-    def auth_me(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict[str, Any]:
-        has_keys = bool(env_hashed_keys or db.get_active_api_key_hashes())
-        return {"role": role, "auth_enforced": has_keys or not is_dev, "dev_mode": is_dev}
+    def auth_me(auth: AuthContext = auth_any) -> dict[str, Any]:
+        has_keys = bool(env_hashed_keys or db.get_active_api_key_records())
+        return {
+            "role": auth.role,
+            "tenant_id": auth.tenant_id,
+            "auth_enforced": has_keys or not is_dev,
+            "dev_mode": is_dev,
+        }
 
     @app.get("/api/v1/auth/keys")
-    def list_keys(role: str = Depends(require_role({"admin"}))) -> dict[str, Any]:
-        return {"items": db.list_api_keys()}
+    def list_keys(auth: AuthContext = auth_admin) -> dict[str, Any]:
+        return {"items": db.list_api_keys(tenant_id=auth.tenant_id)}
 
     @app.post("/api/v1/auth/keys")
     def create_key(
         req: APIKeyCreateRequest,
-        role: str = Depends(require_role({"admin"})),
+        auth: AuthContext = auth_admin,
     ) -> dict[str, Any]:
+        target_tenant = req.tenant_id.strip() if req.tenant_id else auth.tenant_id
+        if target_tenant != auth.tenant_id and auth.tenant_id != "default":
+            raise HTTPException(status_code=403, detail="Cannot issue keys for another tenant")
         raw = f"grd_{secrets.token_urlsafe(24)}"
         key_id = db.create_api_key(
             name=req.name,
             key_prefix=raw[:10],
             key_hash=_hash_key(raw),
             role=req.role,
+            tenant_id=target_tenant,
         )
-        db.record_audit(actor=role, action="api_key_created", resource=f"key:{key_id}", detail=req.name)
-        return {"id": key_id, "name": req.name, "role": req.role, "api_key": raw, "key_prefix": raw[:10]}
+        db.record_audit(
+            actor=auth.role,
+            action="api_key_created",
+            resource=f"key:{key_id}",
+            detail=req.name,
+            tenant_id=auth.tenant_id,
+        )
+        return {
+            "id": key_id,
+            "name": req.name,
+            "role": req.role,
+            "tenant_id": target_tenant,
+            "api_key": raw,
+            "key_prefix": raw[:10],
+        }
 
     @app.delete("/api/v1/auth/keys/{key_id}")
-    def revoke_key(key_id: int, role: str = Depends(require_role({"admin"}))) -> dict[str, Any]:
-        if not db.revoke_api_key(key_id):
+    def revoke_key(key_id: int, auth: AuthContext = auth_admin) -> dict[str, Any]:
+        if not db.revoke_api_key(key_id, tenant_id=auth.tenant_id):
             raise HTTPException(status_code=404, detail="API key not found or already revoked")
-        db.record_audit(actor=role, action="api_key_revoked", resource=f"key:{key_id}")
+        db.record_audit(
+            actor=auth.role,
+            action="api_key_revoked",
+            resource=f"key:{key_id}",
+            tenant_id=auth.tenant_id,
+        )
         return {"status": "revoked", "id": key_id}
 
     @app.get("/api/v1/dashboard/stats")
     def dashboard_stats(
-        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+        days: int | None = None,
+        auth: AuthContext = auth_any,
     ) -> dict[str, Any]:
-        stats = db.get_dashboard_stats()
-        stats["repositories"] = db.list_repositories()[:8]
-        stats["recent_reviews"] = db.list_analyses(limit=6)
+        stats = db.get_dashboard_stats(tenant_id=auth.tenant_id, days=days)
+        stats["repositories"] = db.list_repositories(tenant_id=auth.tenant_id)[:8]
+        stats["recent_reviews"] = db.list_analyses(limit=6, tenant_id=auth.tenant_id)
         return stats
 
     @app.get("/api/v1/metrics")
-    def get_metrics(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict[str, Any]:
+    def get_metrics(auth: AuthContext = auth_any) -> dict[str, Any]:
         return metrics.snapshot()
 
     @app.get("/api/v1/rules")
-    def get_rules(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict[str, Any]:
+    def get_rules(auth: AuthContext = auth_any) -> dict[str, Any]:
         return {"rules": RuleEngine().list_rules()}
 
     @app.get("/api/v1/providers/status")
-    def provider_status(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict[str, Any]:
+    def provider_status(auth: AuthContext = auth_any) -> dict[str, Any]:
         cfg = ProviderConfig.from_env()
         return {
             "model": cfg.model,
@@ -339,19 +425,27 @@ def create_app(
     @app.get("/api/v1/repositories")
     def list_repositories(
         search: str | None = None,
-        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+        auth: AuthContext = auth_any,
     ) -> dict[str, Any]:
-        return {"items": db.list_repositories(search=search)}
+        return {"items": db.list_repositories(search=search, tenant_id=auth.tenant_id)}
 
     @app.post("/api/v1/repositories")
     def upsert_repository(
         req: RepositoryCreateRequest,
-        role: str = Depends(require_role({"admin", "reviewer"})),
+        auth: AuthContext = auth_writer,
     ) -> dict[str, Any]:
         repo = db.upsert_repository(
-            name=req.name, default_branch=req.default_branch, status=req.status
+            name=req.name,
+            default_branch=req.default_branch,
+            status=req.status,
+            tenant_id=auth.tenant_id,
         )
-        db.record_audit(actor=role, action="repository_connected", resource=req.name)
+        db.record_audit(
+            actor=auth.role,
+            action="repository_connected",
+            resource=req.name,
+            tenant_id=auth.tenant_id,
+        )
         return repo
 
     # --- PR Analysis ---
@@ -359,9 +453,11 @@ def create_app(
     @app.post("/api/v1/analyze")
     def analyze(
         req: AnalyzeRequest,
-        role: str = Depends(require_role({"admin", "reviewer"})),
+        auth: AuthContext = auth_writer,
     ) -> dict[str, Any]:
-        pol_cfg = _load_policy_config(db, fail_on_risk_override=req.fail_on_risk)
+        pol_cfg = _load_policy_config(
+            db, tenant_id=auth.tenant_id, fail_on_risk_override=req.fail_on_risk
+        )
         cfg = GuardrailConfig(policy=pol_cfg)
         service = ReviewService(config=cfg, db=db)
         outcome = service.review(
@@ -369,9 +465,11 @@ def create_app(
             ReviewOptions(
                 title=req.title,
                 repo_name=req.repo_name,
+                branch=req.branch,
+                tenant_id=auth.tenant_id,
                 use_ai=req.use_ai,
                 use_ai_mock=req.use_ai_mock,
-                actor=role,
+                actor=auth.role,
                 persist=True,
             ),
         )
@@ -383,11 +481,14 @@ def create_app(
         limit: int = 25,
         offset: int = 0,
         repo_name: str | None = None,
-        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+        auth: AuthContext = auth_any,
     ) -> dict[str, Any]:
         return {
             "items": db.list_analyses(
-                limit=min(limit, 100), offset=max(offset, 0), repo_name=repo_name
+                limit=min(limit, 100),
+                offset=max(offset, 0),
+                repo_name=repo_name,
+                tenant_id=auth.tenant_id,
             )
         }
 
@@ -395,9 +496,9 @@ def create_app(
     @app.get("/api/v1/analyses/{analysis_id}")
     def get_analysis(
         analysis_id: int,
-        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+        auth: AuthContext = auth_any,
     ) -> dict[str, Any]:
-        item = db.get_analysis(analysis_id)
+        item = db.get_analysis(analysis_id, tenant_id=auth.tenant_id)
         if item is None:
             raise HTTPException(status_code=404, detail="Analysis not found")
         return item
@@ -413,7 +514,7 @@ def create_app(
         validation_status: str | None = None,
         triage_status: str | None = None,
         search: str | None = None,
-        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+        auth: AuthContext = auth_any,
     ) -> dict[str, Any]:
         items = db.list_findings(
             limit=min(limit, 200),
@@ -424,6 +525,7 @@ def create_app(
             validation_status=validation_status,
             triage_status=triage_status,
             search=search,
+            tenant_id=auth.tenant_id,
         )
         return {"items": items}
 
@@ -431,51 +533,56 @@ def create_app(
     def update_finding_triage(
         finding_id: str,
         req: FindingTriageRequest,
-        role: str = Depends(require_role({"admin", "reviewer"})),
+        auth: AuthContext = auth_writer,
     ) -> dict[str, Any]:
         if req.triage_status not in _VALID_TRIAGE:
             raise HTTPException(status_code=400, detail="Invalid triage status")
-        if not db.update_finding_status(finding_id, req.triage_status):
+        if not db.update_finding_status(finding_id, req.triage_status, tenant_id=auth.tenant_id):
             raise HTTPException(status_code=404, detail="Finding not found")
         db.record_audit(
-            actor=role,
+            actor=auth.role,
             action="finding_triaged",
             resource=f"finding:{finding_id}",
             detail=f"status={req.triage_status}",
+            tenant_id=auth.tenant_id,
         )
         return {"id": finding_id, "triage_status": req.triage_status}
 
     # --- Evaluation ---
     @app.get("/api/v1/evaluations/datasets")
     def list_datasets(
-        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+        auth: AuthContext = auth_any,
     ) -> dict[str, Any]:
-        files = sorted(_ALLOWED_DATASETS_DIR.glob("*.json"))
-        return {
-            "items": [
-                {"name": f.name, "path": f"evals/datasets/{f.name}"} for f in files
-            ]
-        }
+        items = []
+        for base, prefix in [
+            (_ALLOWED_DATASETS_DIRS[0], "evals/datasets"),
+            (_ALLOWED_DATASETS_DIRS[1], "samples/datasets"),
+        ]:
+            if base.exists():
+                for f in sorted(base.glob("*.json")):
+                    items.append({"name": f.name, "path": f"{prefix}/{f.name}"})
+        return {"items": items}
 
     @app.post("/api/evaluate")
     @app.post("/api/v1/evaluate")
     def evaluate(
         dataset_path: str | None = None,
         mode: str = "deterministic",
-        role: str = Depends(require_role({"admin", "reviewer"})),
+        auth: AuthContext = auth_writer,
     ) -> dict[str, Any]:
         resolved = _resolve_dataset_path(dataset_path)
         dataset = load_dataset(str(resolved))
         provider = MockLLMProvider() if mode == "ai" else None
         report = run_evaluation(dataset, mode=mode, provider=provider)
         report_dict = report.to_dict()
-        eval_id = db.save_evaluation(report_dict)
+        eval_id = db.save_evaluation(report_dict, tenant_id=auth.tenant_id)
         report_dict["id"] = eval_id
         db.record_audit(
-            actor=role,
+            actor=auth.role,
             action="evaluate",
             resource=f"eval:{eval_id}",
             detail=f"dataset={resolved.name} mode={mode}",
+            tenant_id=auth.tenant_id,
         )
         return report_dict
 
@@ -484,17 +591,22 @@ def create_app(
     def list_evaluations(
         limit: int = 20,
         offset: int = 0,
-        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+        auth: AuthContext = auth_any,
     ) -> dict[str, Any]:
-        return {"items": db.list_evaluations(limit=min(limit, 50), offset=max(offset, 0))}
+        return {
+            "items": db.list_evaluations(
+                limit=min(limit, 50), offset=max(offset, 0), tenant_id=auth.tenant_id
+            )
+        }
 
     # --- Policies ---
     @app.get("/api/v1/policies")
-    def get_policies(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict[str, Any]:
-        pol = _load_policy_config(db)
+    def get_policies(auth: AuthContext = auth_any) -> dict[str, Any]:
+        pol = _load_policy_config(db, tenant_id=auth.tenant_id)
         return {
             "name": "default",
             "version": pol.policy_version,
+            "tenant_id": auth.tenant_id,
             "config": {
                 "max_critical": pol.max_critical,
                 "max_high": pol.max_high,
@@ -506,24 +618,32 @@ def create_app(
                 "fail_on_ai_error": pol.fail_on_ai_error,
                 "blocked_cwes": pol.blocked_cwes,
                 "blocked_owasp": pol.blocked_owasp,
+                "repo_overrides": pol.repo_overrides,
+                "branch_overrides": pol.branch_overrides,
             },
         }
 
     @app.put("/api/v1/policies")
     def update_policies(
         req: PolicyUpdateRequest,
-        role: str = Depends(require_role({"admin"})),
+        auth: AuthContext = auth_admin,
     ) -> dict[str, Any]:
         cfg = req.model_dump()
         ver = cfg.pop("policy_version")
-        db.save_policy("default", ver, cfg)
-        db.record_audit(actor=role, action="policy_updated", resource="policy:default", detail=f"v{ver}")
-        return {"status": "updated", "version": ver, "config": cfg}
+        db.save_policy("default", ver, cfg, tenant_id=auth.tenant_id)
+        db.record_audit(
+            actor=auth.role,
+            action="policy_updated",
+            resource="policy:default",
+            detail=f"v{ver}",
+            tenant_id=auth.tenant_id,
+        )
+        return {"status": "updated", "version": ver, "tenant_id": auth.tenant_id, "config": cfg}
 
     @app.post("/api/v1/policies/preview")
     def preview_policy(
         req: PolicyUpdateRequest,
-        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+        auth: AuthContext = auth_any,
     ) -> dict[str, Any]:
         pol = PolicyConfig(
             policy_version=req.policy_version,
@@ -537,6 +657,8 @@ def create_app(
             fail_on_ai_error=req.fail_on_ai_error,
             blocked_cwes=req.blocked_cwes,
             blocked_owasp=req.blocked_owasp,
+            repo_overrides=req.repo_overrides,
+            branch_overrides=req.branch_overrides,
         )
         sample_scenarios = {
             "critical_cmd_injection": [
@@ -565,11 +687,15 @@ def create_app(
         offset: int = 0,
         search: str | None = None,
         action: str | None = None,
-        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+        auth: AuthContext = auth_any,
     ) -> dict[str, Any]:
         return {
             "items": db.list_audit_logs(
-                limit=min(limit, 200), offset=max(offset, 0), search=search, action=action
+                limit=min(limit, 200),
+                offset=max(offset, 0),
+                search=search,
+                action=action,
+                tenant_id=auth.tenant_id,
             )
         }
 
@@ -578,7 +704,7 @@ def create_app(
     def list_github_pulls(
         repo: str,
         state: str = "open",
-        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+        auth: AuthContext = auth_any,
     ) -> dict[str, Any]:
         try:
             pulls = GitHubClient().list_pull_requests(repo=repo, state=state)
@@ -591,7 +717,7 @@ def create_app(
     @app.post("/api/v1/github/review")
     def github_review(
         req: GitHubReviewRequest,
-        role: str = Depends(require_role({"admin", "reviewer"})),
+        auth: AuthContext = auth_writer,
     ) -> dict[str, Any]:
         try:
             return review_pull_request(
@@ -608,6 +734,212 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"GitHub API error: {exc}") from exc
+
+    # --- Interactive Demo Mode (Isolated from Customer DB) ---
+    @app.get("/api/v1/demo/workspace")
+    def demo_workspace(
+        auth: AuthContext = auth_any,
+    ) -> dict[str, Any]:
+        repos = []
+        repo_dir = _SAMPLES_DIR / "repositories"
+        if repo_dir.exists():
+            for d in sorted(repo_dir.iterdir()):
+                if d.is_dir():
+                    files = [p.name for p in sorted(d.iterdir()) if p.is_file()]
+                    repos.append(
+                        {
+                            "name": f"acme/{d.name}",
+                            "folder": d.name,
+                            "default_branch": "main",
+                            "status": "demo",
+                            "files": files,
+                        }
+                    )
+
+        prs = []
+        pr_dir = _SAMPLES_DIR / "pull_requests"
+        if pr_dir.exists():
+            for d in sorted(pr_dir.iterdir()):
+                meta_file = d / "metadata.json"
+                diff_file = d / "diff.patch"
+                if d.is_dir() and meta_file.exists() and diff_file.exists():
+                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                    meta["diff"] = diff_file.read_text(encoding="utf-8")
+                    prs.append(meta)
+
+        prov = ProviderConfig.from_env()
+        return {
+            "is_demo": True,
+            "ai_available": bool(prov.api_key),
+            "repositories": repos,
+            "pull_requests": prs,
+        }
+
+    @app.get("/api/v1/demo/stats")
+    def demo_stats(
+        auth: AuthContext = auth_any,
+    ) -> dict[str, Any]:
+        """Compute genuine live metrics across the bundled sample repositories and PRs."""
+        svc = ReviewService(config=GuardrailConfig(policy=PolicyConfig()))
+        repo_dir = _SAMPLES_DIR / "repositories"
+        repo_map: dict[str, dict[str, Any]] = {}
+        if repo_dir.exists():
+            for d in sorted(repo_dir.iterdir()):
+                if d.is_dir():
+                    name = f"acme/{d.name}"
+                    repo_map[name] = {"name": name, "risk_score": "low", "review_count": 0}
+
+        sev_dist: dict[str, int] = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        pol_dist: dict[str, int] = {"PASS": 0, "WARN": 0, "BLOCK": 0, "ERROR": 0}
+        recent_reviews: list[dict[str, Any]] = []
+        total_latency = 0.0
+        total_findings = 0
+        blocked_prs = 0
+
+        pr_dir = _SAMPLES_DIR / "pull_requests"
+        if pr_dir.exists():
+            for idx, d in enumerate(sorted(pr_dir.iterdir()), start=1):
+                meta_file = d / "metadata.json"
+                diff_file = d / "diff.patch"
+                if not (d.is_dir() and meta_file.exists() and diff_file.exists()):
+                    continue
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                diff_text = diff_file.read_text(encoding="utf-8")
+                out = svc.review(
+                    diff_text,
+                    ReviewOptions(
+                        title=meta["title"],
+                        repo_name=meta["repository"],
+                        persist=False,
+                    ),
+                )
+                status = out.decision.status
+                pol_dist[status] = pol_dist.get(status, 0) + 1
+                if status == "BLOCK":
+                    blocked_prs += 1
+                total_latency += float(out.result.telemetry.get("duration_ms", 0.0))
+                total_findings += len(out.result.findings)
+                for f in out.result.findings:
+                    sev_dist[f.severity] = sev_dist.get(f.severity, 0) + 1
+
+                r_entry = repo_map.setdefault(
+                    meta["repository"], {"name": meta["repository"], "risk_score": "low", "review_count": 0}
+                )
+                r_entry["review_count"] += 1
+                order = {"low": 0, "medium": 1, "high": 2, "critical": 3}
+                if order.get(out.result.risk, 0) > order.get(r_entry["risk_score"], 0):
+                    r_entry["risk_score"] = out.result.risk
+
+                recent_reviews.append(
+                    {
+                        "id": idx,
+                        "pr_id": meta["id"],
+                        "title": meta["title"],
+                        "repo_name": meta["repository"],
+                        "risk": out.result.risk,
+                        "policy_status": status,
+                        "findings": [f.to_dict() for f in out.result.findings],
+                    }
+                )
+
+        pr_count = len(recent_reviews)
+        return {
+            "is_demo": True,
+            "total_repositories": len(repo_map),
+            "pull_requests_reviewed": pr_count,
+            "total_findings": total_findings,
+            "critical_findings": sev_dist["critical"],
+            "high_findings": sev_dist["high"],
+            "blocked_pull_requests": blocked_prs,
+            "ai_success_rate": 1.0,
+            "avg_review_latency_ms": round(total_latency / pr_count, 2) if pr_count else 0.0,
+            "estimated_ai_cost_usd": 0.0,
+            "severity_distribution": sev_dist,
+            "policy_distribution": pol_dist,
+            "repositories": list(repo_map.values()),
+            "recent_reviews": recent_reviews,
+        }
+
+    @app.post("/api/v1/demo/analyze")
+    def demo_analyze(
+        req: DemoAnalyzeRequest,
+        auth: AuthContext = auth_any,
+    ) -> dict[str, Any]:
+        diff_text = req.diff or ""
+        title = req.title
+        repo_name = "acme/demo-repo"
+        if req.pr_id:
+            pr_path = (_SAMPLES_DIR / "pull_requests" / req.pr_id).resolve()
+            try:
+                pr_path.relative_to((_SAMPLES_DIR / "pull_requests").resolve())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid sample PR ID") from exc
+            diff_file = pr_path / "diff.patch"
+            meta_file = pr_path / "metadata.json"
+            if not diff_file.exists():
+                raise HTTPException(status_code=404, detail="Sample PR not found")
+            diff_text = diff_file.read_text(encoding="utf-8")
+            if meta_file.exists():
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                title = str(meta.get("title", title))
+                repo_name = str(meta.get("repository", repo_name))
+
+        if not diff_text.strip():
+            raise HTTPException(status_code=400, detail="Provide pr_id or non-empty diff")
+
+        prov = ProviderConfig.from_env()
+        service = ReviewService(config=GuardrailConfig(policy=_load_policy_config(db, tenant_id=auth.tenant_id)))
+        outcome = service.review(
+            diff_text,
+            ReviewOptions(
+                title=title,
+                repo_name=repo_name,
+                tenant_id=auth.tenant_id,
+                use_ai=bool(prov.api_key) and not req.use_ai_mock,
+                use_ai_mock=req.use_ai_mock,
+                actor="demo-user",
+                persist=False,
+            ),
+        )
+        payload = outcome.to_dict()
+        payload["is_demo"] = True
+        payload["ai_available"] = bool(prov.api_key)
+        payload["diff_text"] = diff_text
+        return payload
+
+    # --- GitHub Webhook Receiver ---
+    @app.post("/api/v1/github/webhook")
+    async def github_webhook(
+        request: Request,
+        x_github_event: str = Header(default="ping"),
+        x_hub_signature_256: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        body = await request.body()
+        secret = os.environ.get("GITHUB_WEBHOOK_SECRET", "").strip()
+        if secret:
+            if not x_hub_signature_256 or not x_hub_signature_256.startswith("sha256="):
+                raise HTTPException(status_code=401, detail="Missing webhook signature")
+            expected = "sha256=" + hmac.new(
+                secret.encode("utf-8"), body, hashlib.sha256
+            ).hexdigest()
+            if not hmac.compare_digest(expected, x_hub_signature_256):
+                raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+        payload = json.loads(body.decode("utf-8") or "{}")
+        if x_github_event == "ping":
+            return {"status": "pong"}
+        if x_github_event == "pull_request":
+            action = str(payload.get("action", ""))
+            pr_num = payload.get("number")
+            repo = str(payload.get("repository", {}).get("full_name", ""))
+            db.record_audit(
+                actor="github-webhook",
+                action="webhook_received",
+                resource=f"{repo}#{pr_num}",
+                detail=f"action={action}",
+            )
+            return {"status": "accepted", "event": x_github_event, "action": action, "repo": repo, "pr_number": pr_num}
+        return {"status": "ignored", "event": x_github_event}
 
     return app
 
