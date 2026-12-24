@@ -5,12 +5,12 @@ import logging
 import os
 import threading
 from datetime import datetime, timezone
-from typing import Any, Dict
+from typing import Any
 
 
 class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "level": record.levelname,
             "logger": record.name,
@@ -46,7 +46,7 @@ class MetricsCollector:
         self.total_tokens = 0
         self.total_cost_usd = 0.0
         self.policy_blocks = 0
-        self.findings_by_severity: Dict[str, int] = {
+        self.findings_by_severity: dict[str, int] = {
             "low": 0,
             "medium": 0,
             "high": 0,
@@ -78,7 +78,7 @@ class MetricsCollector:
             for sev in severities:
                 self.findings_by_severity[sev] = self.findings_by_severity.get(sev, 0) + 1
 
-    def snapshot(self) -> Dict[str, Any]:
+    def snapshot(self) -> dict[str, Any]:
         with self._lock:
             avg_dur = self.total_duration_ms / self.total_scans if self.total_scans else 0.0
             return {

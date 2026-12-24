@@ -1,17 +1,21 @@
 """Text, JSON, and Markdown formatters for analysis and evaluation reports."""
 
-import json
-from typing import Optional
+from __future__ import annotations
 
-from guardrail.evaluation.runner import EvalReport
+import json
+from typing import TYPE_CHECKING
+
 from guardrail.models import AnalysisResult
 from guardrail.policies.policy import PolicyDecision
+
+if TYPE_CHECKING:
+    from guardrail.evaluation.runner import EvalReport
 
 
 def format_analysis(
     result: AnalysisResult,
     fmt: str = "text",
-    decision: Optional[PolicyDecision] = None,
+    decision: PolicyDecision | None = None,
 ) -> str:
     """Format an AnalysisResult as text, json, or markdown."""
     if fmt == "json":

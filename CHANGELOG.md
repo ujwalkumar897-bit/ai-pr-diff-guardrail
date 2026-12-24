@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1 (Hardening & CI Fixes)
+- Fixed all Ruff lint issues and Mypy type errors for Python 3.10+ compatibility.
+- Introduced unified `ReviewService` (`guardrail/review/service.py`) shared across API, CLI, and GitHub PR integration.
+- Hardened `FindingValidator` with path normalization, traversal rejection, CWE format checks, confidence thresholds, and required evidence checks.
+- Upgraded `EvaluationRunner` with exact case-level pass criteria (rule, severity, file, line, evidence, duplicates) and separate `deterministic` vs `ai` evaluation modes.
+- Upgraded `GitHubClient` with `ReviewService`, inline PR review comments, and rate-limit retries.
+- Hardened `FastAPI` with non-dev auth enforcement, SHA-256 hashed API keys, constant-time comparison, resource-aware rate limiting, and dataset path traversal protection.
+- Added AI truncation reporting, empty-response detection, bounded JSON recovery, and prompt versioning.
+
 ## 0.3.0
 - Added `FindingValidator` layer verifying file existence, changed line numbers, verbatim evidence, and deduplication.
 - Expanded deterministic rules with CWE/OWASP mappings, language awareness, and time-bound suppressions.

@@ -1,17 +1,16 @@
 """Unified Git diff parser extracting files, hunks, and line numbers."""
 
 import re
-from typing import List, Optional
 
 from guardrail.models import DiffLine, FileDiff
 
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
-def parse_unified_diff(diff_text: str) -> List[FileDiff]:
+def parse_unified_diff(diff_text: str) -> list[FileDiff]:
     """Parse a unified Git diff string into a list of FileDiff objects."""
-    files: List[FileDiff] = []
-    current_file: Optional[FileDiff] = None
+    files: list[FileDiff] = []
+    current_file: FileDiff | None = None
     old_line = 0
     new_line = 0
     in_hunk = False
@@ -28,8 +27,7 @@ def parse_unified_diff(diff_text: str) -> List[FileDiff]:
 
         if raw_line.startswith("--- "):
             path = raw_line[4:].strip()
-            if path.startswith("a/"):
-                path = path[2:]
+            path = path.removeprefix("a/")
             if current_file is None:
                 current_file = FileDiff(old_path=path, new_path=path)
                 files.append(current_file)
@@ -41,8 +39,7 @@ def parse_unified_diff(diff_text: str) -> List[FileDiff]:
 
         if raw_line.startswith("+++ "):
             path = raw_line[4:].strip()
-            if path.startswith("b/"):
-                path = path[2:]
+            path = path.removeprefix("b/")
             if current_file is None:
                 current_file = FileDiff(old_path=path, new_path=path)
                 files.append(current_file)

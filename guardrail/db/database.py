@@ -4,9 +4,9 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-_MIGRATIONS: List[tuple[int, str]] = [
+_MIGRATIONS: list[tuple[int, str]] = [
     (
         1,
         """
@@ -130,10 +130,10 @@ class Database:
         lines_removed: int,
         policy_status: str,
         summary: str,
-        findings: List[Dict[str, Any]],
+        findings: list[dict[str, Any]],
         diff_text: str,
         correlation_id: str = "",
-        metadata: Optional[Dict[str, Any]] = None,
+        metadata: dict[str, Any] | None = None,
     ) -> int:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
@@ -160,9 +160,9 @@ class Database:
                     json.dumps(metadata or {}),
                 ),
             )
-            return int(cur.lastrowid)
+            return int(cur.lastrowid or 0)
 
-    def list_analyses(self, limit: int = 25, offset: int = 0) -> List[Dict[str, Any]]:
+    def list_analyses(self, limit: int = 25, offset: int = 0) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT id, title, risk, files_changed, lines_added, lines_removed, "
@@ -188,7 +188,7 @@ class Database:
             for r in rows
         ]
 
-    def get_analysis(self, analysis_id: int) -> Optional[Dict[str, Any]]:
+    def get_analysis(self, analysis_id: int) -> dict[str, Any] | None:
         with self._connect() as conn:
             r = conn.execute(
                 "SELECT * FROM analyses WHERE id = ?", (analysis_id,)
@@ -211,7 +211,7 @@ class Database:
             "metadata": json.loads(r["metadata_json"] or "{}"),
         }
 
-    def save_evaluation(self, report: Dict[str, Any]) -> int:
+    def save_evaluation(self, report: dict[str, Any]) -> int:
         m = report["metrics"]
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
@@ -235,9 +235,9 @@ class Database:
                     now,
                 ),
             )
-            return int(cur.lastrowid)
+            return int(cur.lastrowid or 0)
 
-    def list_evaluations(self, limit: int = 10, offset: int = 0) -> List[Dict[str, Any]]:
+    def list_evaluations(self, limit: int = 10, offset: int = 0) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT id, dataset_version, guardrail_version, precision, recall, f1, fpr, "
@@ -254,7 +254,7 @@ class Database:
             results.append(item)
         return results
 
-    def save_policy(self, name: str, version: str, config: Dict[str, Any]) -> None:
+    def save_policy(self, name: str, version: str, config: dict[str, Any]) -> None:
         now = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             conn.execute(
@@ -269,7 +269,7 @@ class Database:
                 (name, version, json.dumps(config), now),
             )
 
-    def get_policy(self, name: str = "default") -> Optional[Dict[str, Any]]:
+    def get_policy(self, name: str = "default") -> dict[str, Any] | None:
         with self._connect() as conn:
             r = conn.execute("SELECT * FROM policies WHERE name = ?", (name,)).fetchone()
         if r is None:

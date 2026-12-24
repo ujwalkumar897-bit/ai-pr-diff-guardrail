@@ -1,10 +1,14 @@
-"""Enterprise FastAPI backend with versioned routes, auth/RBAC, rate limiting, and observability."""
+"""Enterprise FastAPI backend with versioned routes, hashed RBAC, rate limiting, and ReviewService."""
 
+from __future__ import annotations
+
+import hashlib
+import hmac
 import os
 import time
 from collections import defaultdict, deque
 from pathlib import Path
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,20 +16,19 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from guardrail import __version__
-from guardrail.ai.provider import MockLLMProvider, OpenAICompatibleProvider, ProviderConfig
-from guardrail.ai.reviewer import AIReviewer
+from guardrail.ai.provider import ProviderConfig
 from guardrail.db.database import Database
-from guardrail.diff.parser import parse_unified_diff
 from guardrail.evaluation.dataset import load_dataset
 from guardrail.evaluation.runner import run_evaluation
 from guardrail.github.client import GitHubClient, review_pull_request
 from guardrail.observability.telemetry import get_logger, metrics
-from guardrail.policies.policy import evaluate_policy
+from guardrail.review.service import ReviewOptions, ReviewService
 from guardrail.rules.config import GuardrailConfig, PolicyConfig
-from guardrail.rules.engine import RuleEngine, compute_risk
-from guardrail.validation.validator import FindingValidator
+from guardrail.rules.engine import RuleEngine
 
 _WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+_ALLOWED_DATASETS_DIR = Path("evals/datasets").resolve()
+_VALID_ROLES = {"admin", "reviewer", "viewer"}
 _MAX_DIFF_BYTES = 512_000
 logger = get_logger("guardrail.api")
 
@@ -51,14 +54,16 @@ class PolicyUpdateRequest(BaseModel):
 class GitHubReviewRequest(BaseModel):
     repo: str = Field(..., min_length=3, max_length=150)
     pr_number: int = Field(..., ge=1)
+    use_ai: bool = False
     publish: bool = False
+    publish_inline: bool = False
 
 
 class _SlidingWindowLimiter:
     def __init__(self, max_requests: int = 120, window_seconds: int = 60) -> None:
         self.max_requests = max_requests
         self.window_seconds = window_seconds
-        self._hits: Dict[str, Deque[float]] = defaultdict(deque)
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
 
     def allow(self, key: str) -> bool:
         now = time.monotonic()
@@ -71,25 +76,50 @@ class _SlidingWindowLimiter:
         return True
 
 
-def _load_api_keys() -> Dict[str, str]:
-    """Load API key -> role mapping from GUARDRAIL_API_KEY (admin) or GUARDRAIL_API_KEYS (key:role,...)."""
-    keys: Dict[str, str] = {}
+def _hash_key(raw_key: str) -> str:
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+
+def _load_hashed_api_keys() -> dict[str, str]:
+    """Load SHA-256 hashed API key -> validated role mapping."""
+    keys: dict[str, str] = {}
     single = os.environ.get("GUARDRAIL_API_KEY", "").strip()
     if single:
-        keys[single] = "admin"
+        keys[_hash_key(single)] = "admin"
     multi = os.environ.get("GUARDRAIL_API_KEYS", "").strip()
     if multi:
         for pair in multi.split(","):
             if ":" in pair:
                 k, role = pair.split(":", 1)
-                keys[k.strip()] = role.strip()
+                role_clean = role.strip().lower()
+                if role_clean not in _VALID_ROLES:
+                    raise ValueError(f"Invalid role '{role_clean}' in GUARDRAIL_API_KEYS")
+                keys[_hash_key(k.strip())] = role_clean
     return keys
+
+
+def _resolve_dataset_path(dataset_path: str | None) -> Path:
+    if not dataset_path:
+        return _ALLOWED_DATASETS_DIR / "v1.json"
+    candidate = Path(dataset_path).resolve()
+    try:
+        candidate.relative_to(_ALLOWED_DATASETS_DIR)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Dataset path must reside within evals/datasets/",
+        ) from exc
+    if not candidate.exists():
+        raise HTTPException(status_code=404, detail="Dataset file not found")
+    return candidate
 
 
 def create_app(
     db_path: str = "guardrail.db",
     rate_limit_rpm: int = 120,
-    api_keys: Optional[Dict[str, str]] = None,
+    heavy_rate_limit_rpm: int = 30,
+    api_keys: dict[str, str] | None = None,
+    dev_mode: bool | None = None,
 ) -> FastAPI:
     app = FastAPI(
         title="Guardrail AI — Enterprise PR Security & Evaluation Platform",
@@ -98,8 +128,19 @@ def create_app(
         openapi_url="/api/openapi.json",
     )
     db = Database(db_path=db_path)
-    limiter = _SlidingWindowLimiter(max_requests=rate_limit_rpm, window_seconds=60)
-    configured_keys = api_keys if api_keys is not None else _load_api_keys()
+    read_limiter = _SlidingWindowLimiter(max_requests=rate_limit_rpm, window_seconds=60)
+    heavy_limiter = _SlidingWindowLimiter(max_requests=heavy_rate_limit_rpm, window_seconds=60)
+
+    if api_keys is not None:
+        hashed_keys = {_hash_key(k): r for k, r in api_keys.items()}
+        for role in hashed_keys.values():
+            if role not in _VALID_ROLES:
+                raise ValueError(f"Invalid role '{role}'")
+    else:
+        hashed_keys = _load_hashed_api_keys()
+
+    env_name = os.environ.get("GUARDRAIL_ENV", "development").strip().lower()
+    is_dev = dev_mode if dev_mode is not None else env_name in ("development", "dev", "test")
 
     cors_origins = [
         o.strip()
@@ -118,9 +159,14 @@ def create_app(
 
     @app.middleware("http")
     async def rate_limit_middleware(request: Request, call_next: Any) -> Any:
-        if request.url.path.startswith("/api/"):
+        path = request.url.path
+        if path.startswith("/api/"):
             client_ip = request.client.host if request.client else "unknown"
-            if not limiter.allow(client_ip):
+            is_heavy = request.method in ("POST", "PUT") and any(
+                seg in path for seg in ("/analyze", "/evaluate", "/github/review")
+            )
+            limiter = heavy_limiter if is_heavy else read_limiter
+            if not limiter.allow(f"{client_ip}:{'heavy' if is_heavy else 'read'}"):
                 return JSONResponse(
                     status_code=429,
                     content={"detail": "Rate limit exceeded. Try again shortly."},
@@ -134,20 +180,34 @@ def create_app(
 
     def require_role(allowed_roles: set[str]) -> Any:
         def _dep(
-            x_api_key: Optional[str] = Header(default=None),
-            authorization: Optional[str] = Header(default=None),
+            x_api_key: str | None = Header(default=None),
+            authorization: str | None = Header(default=None),
         ) -> str:
-            if not configured_keys:
-                return "admin"  # Local open mode when no API keys are configured
+            if not hashed_keys:
+                if is_dev:
+                    return "admin"
+                raise HTTPException(
+                    status_code=401,
+                    detail="Authentication required: configure GUARDRAIL_API_KEY in non-development mode",
+                )
             token = x_api_key
             if not token and authorization and authorization.lower().startswith("bearer "):
                 token = authorization[7:].strip()
-            if not token or token not in configured_keys:
+            if not token:
                 raise HTTPException(status_code=401, detail="Invalid or missing API key")
-            role = configured_keys[token]
-            if role not in allowed_roles:
+
+            token_hash = _hash_key(token)
+            matched_role: str | None = None
+            for stored_hash, role in hashed_keys.items():
+                if hmac.compare_digest(token_hash, stored_hash):
+                    matched_role = role
+                    break
+
+            if matched_role is None:
+                raise HTTPException(status_code=401, detail="Invalid or missing API key")
+            if matched_role not in allowed_roles:
                 raise HTTPException(status_code=403, detail="Insufficient permissions")
-            return role
+            return matched_role
 
         return _dep
 
@@ -158,28 +218,27 @@ def create_app(
             return "<h1>Guardrail UI not found</h1>"
         return index_file.read_text(encoding="utf-8")
 
-    # --- Health & Readiness ---
     @app.get("/api/health")
     @app.get("/api/v1/health")
-    def health() -> dict:
+    def health() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
 
     @app.get("/api/ready")
     @app.get("/api/v1/ready")
-    def ready() -> dict:
+    def ready() -> dict[str, Any]:
         schema_ver = db.get_schema_version()
-        return {"status": "ready", "schema_version": schema_ver}
+        return {"status": "ready", "schema_version": schema_ver, "dev_mode": is_dev}
 
     @app.get("/api/v1/metrics")
-    def get_metrics(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict:
+    def get_metrics(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict[str, Any]:
         return metrics.snapshot()
 
     @app.get("/api/v1/rules")
-    def get_rules(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict:
+    def get_rules(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict[str, Any]:
         return {"rules": RuleEngine().list_rules()}
 
     @app.get("/api/v1/providers/status")
-    def provider_status(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict:
+    def provider_status(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict[str, Any]:
         cfg = ProviderConfig.from_env()
         return {
             "model": cfg.model,
@@ -190,14 +249,12 @@ def create_app(
             "max_retries": cfg.max_retries,
         }
 
-    # --- PR Analysis ---
     @app.post("/api/analyze")
     @app.post("/api/v1/analyze")
     def analyze(
         req: AnalyzeRequest,
         role: str = Depends(require_role({"admin", "reviewer"})),
-    ) -> dict:
-        t0 = time.perf_counter()
+    ) -> dict[str, Any]:
         stored_pol = db.get_policy("default")
         pol_cfg = PolicyConfig(fail_on_risk=req.fail_on_risk)
         if stored_pol and stored_pol.get("config"):
@@ -213,87 +270,18 @@ def create_app(
             )
 
         cfg = GuardrailConfig(policy=pol_cfg)
-        file_diffs = parse_unified_diff(req.diff)
-        result = RuleEngine(config=cfg).analyze_files(file_diffs)
-
-        provider_latency = 0.0
-        tokens_used = 0
-        cost_usd = 0.0
-
-        if req.use_ai or req.use_ai_mock:
-            provider = MockLLMProvider() if req.use_ai_mock else OpenAICompatibleProvider()
-            outcome = AIReviewer(provider).review_with_telemetry(req.diff)
-            if outcome.error:
-                result.ai_status = "failed"
-                result.ai_error = outcome.error
-            else:
-                result.ai_status = "ok"
-                result.summary = outcome.summary
-                val_report = FindingValidator().validate(
-                    outcome.findings, file_diffs, result.findings
-                )
-                result.findings.extend(val_report.validated)
-                result.rejected_findings.extend(val_report.rejected)
-                result.risk = compute_risk(result.findings)
-                if outcome.provider_response:
-                    provider_latency = outcome.provider_response.latency_ms
-                    tokens_used = (
-                        outcome.provider_response.prompt_tokens
-                        + outcome.provider_response.completion_tokens
-                    )
-                    cost_usd = outcome.provider_response.estimated_cost_usd
-
-        decision = evaluate_policy(result, cfg.policy)
-        duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        result.telemetry = {
-            "duration_ms": duration_ms,
-            "provider_latency_ms": provider_latency,
-            "tokens_used": tokens_used,
-            "estimated_cost_usd": cost_usd,
-        }
-
-        metrics.record_scan(
-            duration_ms=duration_ms,
-            policy_status=decision.status,
-            severities=[f.severity for f in result.findings],
-            provider_latency_ms=provider_latency,
-            tokens=tokens_used,
-            cost_usd=cost_usd,
-            failed=(result.ai_status == "failed"),
+        service = ReviewService(config=cfg, db=db)
+        outcome = service.review(
+            req.diff,
+            ReviewOptions(
+                title=req.title,
+                use_ai=req.use_ai,
+                use_ai_mock=req.use_ai_mock,
+                actor=role,
+                persist=True,
+            ),
         )
-
-        findings_dicts = [f.to_dict() for f in result.findings]
-        record_id = db.save_analysis(
-            title=req.title,
-            risk=result.risk,
-            files_changed=result.files_changed,
-            lines_added=result.lines_added,
-            lines_removed=result.lines_removed,
-            policy_status=decision.status,
-            summary=result.summary,
-            findings=findings_dicts,
-            diff_text=req.diff,
-            correlation_id=result.correlation_id,
-            metadata=result.telemetry,
-        )
-        db.record_audit(actor=role, action="analyze", resource=f"analysis:{record_id}")
-
-        return {
-            "id": record_id,
-            "correlation_id": result.correlation_id,
-            "title": req.title,
-            "risk": result.risk,
-            "files_changed": result.files_changed,
-            "lines_added": result.lines_added,
-            "lines_removed": result.lines_removed,
-            "summary": result.summary,
-            "ai_status": result.ai_status,
-            "ai_error": result.ai_error,
-            "findings": findings_dicts,
-            "rejected_findings": [f.to_dict() for f in result.rejected_findings],
-            "policy": decision.to_dict(),
-            "telemetry": result.telemetry,
-        }
+        return outcome.to_dict()
 
     @app.get("/api/analyses")
     @app.get("/api/v1/analyses")
@@ -301,7 +289,7 @@ def create_app(
         limit: int = 25,
         offset: int = 0,
         role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
-    ) -> dict:
+    ) -> dict[str, Any]:
         return {"items": db.list_analyses(limit=min(limit, 100), offset=max(offset, 0))}
 
     @app.get("/api/analyses/{analysis_id}")
@@ -309,23 +297,20 @@ def create_app(
     def get_analysis(
         analysis_id: int,
         role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
-    ) -> dict:
+    ) -> dict[str, Any]:
         item = db.get_analysis(analysis_id)
         if item is None:
             raise HTTPException(status_code=404, detail="Analysis not found")
         return item
 
-    # --- Evaluation ---
     @app.post("/api/evaluate")
     @app.post("/api/v1/evaluate")
     def evaluate(
-        dataset_path: Optional[str] = None,
+        dataset_path: str | None = None,
         role: str = Depends(require_role({"admin", "reviewer"})),
-    ) -> dict:
-        path = dataset_path or "evals/datasets/v1.json"
-        if ".." in path:
-            raise HTTPException(status_code=400, detail="Invalid dataset path")
-        dataset = load_dataset(path)
+    ) -> dict[str, Any]:
+        resolved = _resolve_dataset_path(dataset_path)
+        dataset = load_dataset(str(resolved))
         report = run_evaluation(dataset)
         report_dict = report.to_dict()
         eval_id = db.save_evaluation(report_dict)
@@ -339,12 +324,11 @@ def create_app(
         limit: int = 10,
         offset: int = 0,
         role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
-    ) -> dict:
+    ) -> dict[str, Any]:
         return {"items": db.list_evaluations(limit=min(limit, 50), offset=max(offset, 0))}
 
-    # --- Policies ---
     @app.get("/api/v1/policies")
-    def get_policies(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict:
+    def get_policies(role: str = Depends(require_role({"admin", "reviewer", "viewer"}))) -> dict[str, Any]:
         stored = db.get_policy("default")
         if stored:
             return stored
@@ -366,25 +350,27 @@ def create_app(
     def update_policies(
         req: PolicyUpdateRequest,
         role: str = Depends(require_role({"admin"})),
-    ) -> dict:
+    ) -> dict[str, Any]:
         cfg = req.model_dump()
         ver = cfg.pop("policy_version")
         db.save_policy("default", ver, cfg)
         db.record_audit(actor=role, action="update_policy", resource="policy:default")
         return {"status": "updated", "version": ver, "config": cfg}
 
-    # --- GitHub Integration ---
     @app.post("/api/v1/github/review")
     def github_review(
         req: GitHubReviewRequest,
         role: str = Depends(require_role({"admin", "reviewer"})),
-    ) -> dict:
+    ) -> dict[str, Any]:
         try:
             return review_pull_request(
                 repo=req.repo,
                 pr_number=req.pr_number,
                 client=GitHubClient(),
+                db=db,
+                use_ai=req.use_ai,
                 publish=req.publish,
+                publish_inline=req.publish_inline,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

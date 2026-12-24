@@ -3,7 +3,7 @@
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 
 class Severity(str, Enum):
@@ -48,8 +48,8 @@ class FileDiff:
     old_path: str
     new_path: str
     status: str = "modified"  # "added" | "modified" | "deleted" | "renamed"
-    added_lines: List[DiffLine] = field(default_factory=list)
-    removed_lines: List[DiffLine] = field(default_factory=list)
+    added_lines: list[DiffLine] = field(default_factory=list)
+    removed_lines: list[DiffLine] = field(default_factory=list)
 
     @property
     def path(self) -> str:
@@ -64,18 +64,18 @@ class Finding:
     severity: str
     message: str
     file: str = ""
-    line: Optional[int] = None
+    line: int | None = None
     source: str = DetectionSource.DETERMINISTIC.value
     evidence: str = ""
     suggestion: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     confidence: float = 0.85
-    cwe: Optional[str] = None
-    owasp: Optional[str] = None
+    cwe: str | None = None
+    owasp: str | None = None
     explanation: str = ""
     remediation: str = ""
     validation_status: str = ValidationStatus.POTENTIAL.value
-    rejection_reason: Optional[str] = None
+    rejection_reason: str | None = None
 
     def __post_init__(self) -> None:
         if not self.remediation and self.suggestion:
@@ -85,8 +85,8 @@ class Finding:
         if not self.explanation:
             self.explanation = self.message
 
-    def to_dict(self) -> Dict[str, Any]:
-        data: Dict[str, Any] = {
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
             "id": self.id,
             "rule": self.rule,
             "severity": self.severity,
@@ -116,16 +116,16 @@ class AnalysisResult:
     files_changed: int
     lines_added: int
     lines_removed: int
-    findings: List[Finding] = field(default_factory=list)
-    rejected_findings: List[Finding] = field(default_factory=list)
-    suppressed_findings: List[Finding] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+    rejected_findings: list[Finding] = field(default_factory=list)
+    suppressed_findings: list[Finding] = field(default_factory=list)
     summary: str = ""
     correlation_id: str = field(default_factory=lambda: uuid.uuid4().hex[:16])
     ai_status: str = "not_requested"  # not_requested | ok | failed
-    ai_error: Optional[str] = None
-    telemetry: Dict[str, Any] = field(default_factory=dict)
+    ai_error: str | None = None
+    telemetry: dict[str, Any] = field(default_factory=dict)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "correlation_id": self.correlation_id,
             "risk": self.risk,

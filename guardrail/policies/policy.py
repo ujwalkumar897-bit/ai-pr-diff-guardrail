@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any
 
 from guardrail.models import AnalysisResult, Severity
 from guardrail.rules.config import PolicyConfig, PolicyExemption
@@ -15,10 +15,10 @@ class PolicyDecision:
     status: str  # "PASS" | "WARN" | "BLOCK" | "ERROR"
     exit_code: int
     policy_version: str = "1.0.0"
-    reasons: List[str] = field(default_factory=list)
-    exemptions_applied: List[str] = field(default_factory=list)
+    reasons: list[str] = field(default_factory=list)
+    exemptions_applied: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
             "exit_code": self.exit_code,
@@ -28,9 +28,9 @@ class PolicyDecision:
         }
 
 
-def _active_exemptions(exemptions: List[PolicyExemption]) -> Dict[str, PolicyExemption]:
+def _active_exemptions(exemptions: list[PolicyExemption]) -> dict[str, PolicyExemption]:
     today = datetime.now(timezone.utc).date()
-    active: Dict[str, PolicyExemption] = {}
+    active: dict[str, PolicyExemption] = {}
     for ex in exemptions:
         if ex.expires_at:
             try:
@@ -53,7 +53,7 @@ def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecis
         )
 
     exempt_map = _active_exemptions(policy.exemptions)
-    applied_exemptions: List[str] = []
+    applied_exemptions: list[str] = []
     effective_findings = []
     for f in result.findings:
         if f.rule in exempt_map:
@@ -65,7 +65,7 @@ def evaluate_policy(result: AnalysisResult, policy: PolicyConfig) -> PolicyDecis
     for f in effective_findings:
         counts[f.severity] = counts.get(f.severity, 0) + 1
 
-    reasons: List[str] = []
+    reasons: list[str] = []
     for f in effective_findings:
         if f.rule in policy.blocked_rules:
             reasons.append(f"Blocked rule triggered: '{f.rule}'")

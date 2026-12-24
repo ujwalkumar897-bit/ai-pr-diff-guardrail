@@ -1,13 +1,16 @@
 """AI-assisted code reviewer with strict Pydantic validation and prompt-injection resistance."""
 
+from __future__ import annotations
+
 import json
 from dataclasses import dataclass, field
-from typing import List, Optional
 
 from pydantic import BaseModel, Field, ValidationError
 
-from guardrail.ai.provider import LLMProvider, ProviderResponse
+from guardrail.ai.provider import LLMProvider, ProviderError, ProviderResponse
 from guardrail.models import DetectionSource, Finding, ValidationStatus
+
+PROMPT_VERSION = "v1.1.0"
 
 _SYSTEM_PROMPT = (
     "You are a senior application security and reliability code reviewer.\n"
@@ -24,9 +27,9 @@ class AIFindingSchema(BaseModel):
     rule: str = Field(min_length=1, max_length=100)
     severity: str = Field(min_length=1, max_length=20)
     confidence: float = Field(default=0.75, ge=0.0, le=1.0)
-    cwe: Optional[str] = Field(default=None, max_length=32)
+    cwe: str | None = Field(default=None, max_length=32)
     file: str = Field(default="", max_length=300)
-    line: Optional[int] = Field(default=None, ge=1)
+    line: int | None = Field(default=None, ge=1)
     message: str = Field(min_length=1, max_length=500)
     explanation: str = Field(default="", max_length=1000)
     remediation: str = Field(default="", max_length=1000)
@@ -36,15 +39,19 @@ class AIFindingSchema(BaseModel):
 
 class AIReviewSchema(BaseModel):
     summary: str = Field(default="", max_length=2000)
-    findings: List[AIFindingSchema] = Field(default_factory=list)
+    findings: list[AIFindingSchema] = Field(default_factory=list)
 
 
 @dataclass
 class AIReviewOutcome:
     summary: str = ""
-    findings: List[Finding] = field(default_factory=list)
-    provider_response: Optional[ProviderResponse] = None
-    error: Optional[str] = None
+    findings: list[Finding] = field(default_factory=list)
+    provider_response: ProviderResponse | None = None
+    error: str | None = None
+    prompt_version: str = PROMPT_VERSION
+    diff_truncated: bool = False
+    original_chars: int = 0
+    sent_chars: int = 0
 
 
 class AIReviewer:
@@ -54,16 +61,19 @@ class AIReviewer:
         self.provider = provider
         self.max_diff_chars = max_diff_chars
 
-    def review(self, diff_text: str) -> tuple[str, List[Finding]]:
-        """Backward-compatible review returning (summary, findings) or raising on invalid output."""
+    def review(self, diff_text: str) -> tuple[str, list[Finding]]:
+        """Review diff and return (summary, findings), raising on invalid output or provider error."""
         outcome = self.review_with_telemetry(diff_text)
         if outcome.error:
             raise ValueError(outcome.error)
         return outcome.summary, outcome.findings
 
     def review_with_telemetry(self, diff_text: str) -> AIReviewOutcome:
-        """Run AI review and return structured outcome + provider telemetry."""
+        """Run AI review and return structured outcome + truncation & provider telemetry."""
+        original_chars = len(diff_text)
         truncated = diff_text[: self.max_diff_chars]
+        diff_truncated = original_chars > self.max_diff_chars
+
         user_prompt = (
             "Analyze the following unified Git diff for security vulnerabilities, logical bugs, "
             "performance issues, backward-compatibility risks, and missing test coverage.\n"
@@ -78,23 +88,53 @@ class AIReviewer:
                 summary=summary,
                 findings=findings,
                 provider_response=resp,
+                prompt_version=PROMPT_VERSION,
+                diff_truncated=diff_truncated,
+                original_chars=original_chars,
+                sent_chars=len(truncated),
             )
-        except Exception as exc:
-            return AIReviewOutcome(error=str(exc))
+        except (ProviderError, ValueError, RuntimeError, OSError) as exc:
+            return AIReviewOutcome(
+                error=str(exc),
+                prompt_version=PROMPT_VERSION,
+                diff_truncated=diff_truncated,
+                original_chars=original_chars,
+                sent_chars=len(truncated),
+            )
 
-    def _parse_and_validate(self, raw: str) -> tuple[str, List[Finding]]:
-        cleaned = raw.strip()
-        if cleaned.startswith("```"):
-            lines = cleaned.splitlines()
-            cleaned = "\n".join(lines[1:-1] if lines and lines[-1].strip() == "```" else lines[1:])
+    def _parse_and_validate(self, raw: str) -> tuple[str, list[Finding]]:
+        if not raw or not raw.strip():
+            raise ValueError("Empty AI response payload")
+
+        candidates = [raw.strip()]
+        stripped = raw.strip()
+        if stripped.startswith("```"):
+            lines = stripped.splitlines()
+            candidates.append(
+                "\n".join(lines[1:-1] if lines and lines[-1].strip() == "```" else lines[1:]).strip()
+            )
+        start, end = stripped.find("{"), stripped.rfind("}")
+        if start != -1 and end > start:
+            candidates.append(stripped[start : end + 1])
+
+        raw_obj = None
+        last_err: Exception | None = None
+        for candidate in candidates[:2]:
+            try:
+                raw_obj = json.loads(candidate)
+                break
+            except json.JSONDecodeError as exc:
+                last_err = exc
+
+        if raw_obj is None:
+            raise ValueError(f"Invalid AI JSON payload: {last_err}")
 
         try:
-            raw_obj = json.loads(cleaned)
             parsed = AIReviewSchema.model_validate(raw_obj)
-        except (json.JSONDecodeError, ValidationError) as exc:
-            raise ValueError(f"Invalid AI response payload: {exc}") from exc
+        except ValidationError as exc:
+            raise ValueError(f"AI response failed schema validation: {exc}") from exc
 
-        findings: List[Finding] = []
+        findings: list[Finding] = []
         for item in parsed.findings:
             remediation = item.remediation or item.suggestion
             findings.append(

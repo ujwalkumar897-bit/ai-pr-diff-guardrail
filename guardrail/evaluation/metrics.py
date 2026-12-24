@@ -1,10 +1,13 @@
 """Evaluation metrics calculation (Precision, Recall, F1, FPR, FNR, Localization, Per-Rule/Category)."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
 from guardrail.evaluation.dataset import ExpectedFinding
 from guardrail.models import Finding
+from guardrail.validation.validator import normalize_diff_path
 
 
 @dataclass
@@ -21,10 +24,10 @@ class EvalMetrics:
     severity_accuracy: float
     evidence_accuracy: float
     localization_accuracy: float
-    per_category: Dict[str, Dict[str, Any]] = field(default_factory=dict)
-    per_rule: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    per_category: dict[str, dict[str, Any]] = field(default_factory=dict)
+    per_rule: dict[str, dict[str, int]] = field(default_factory=dict)
 
-    def to_dict(self) -> dict:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "total_cases": self.total_cases,
             "true_positives": self.true_positives,
@@ -43,13 +46,44 @@ class EvalMetrics:
         }
 
 
-def compute_metrics(
-    case_results: List[Tuple[str, List[ExpectedFinding], List[Finding], bool]]
-) -> EvalMetrics:
-    """Compute aggregate and segmented evaluation metrics across all dataset cases.
+def match_finding(exp: ExpectedFinding, act: Finding) -> bool:
+    """Return True if an actual finding matches an expected finding's rule and normalized file."""
+    if act.rule != exp.rule:
+        return False
+    return not (exp.file and normalize_diff_path(act.file) != normalize_diff_path(exp.file))
 
-    Each tuple is (category, expected_findings, actual_findings, is_safe_case).
-    """
+
+def is_exact_case_pass(expected: list[ExpectedFinding], actual: list[Finding]) -> bool:
+    """Assess case pass across rule, severity, file, line localization, evidence, and no duplicates."""
+    if len(expected) != len(actual):
+        return False
+
+    matched_indices: set[int] = set()
+    for exp in expected:
+        found = False
+        for idx, act in enumerate(actual):
+            if idx in matched_indices:
+                continue
+            if not match_finding(exp, act):
+                continue
+            if act.severity != exp.severity:
+                continue
+            if exp.line is not None and act.line != exp.line:
+                continue
+            if not (act.evidence or "").strip():
+                continue
+            matched_indices.add(idx)
+            found = True
+            break
+        if not found:
+            return False
+    return True
+
+
+def compute_metrics(
+    case_results: list[tuple[str, list[ExpectedFinding], list[Finding], bool]]
+) -> EvalMetrics:
+    """Compute aggregate and segmented evaluation metrics across all dataset cases."""
     tp = 0
     fp = 0
     fn = 0
@@ -58,10 +92,10 @@ def compute_metrics(
     severity_matches = 0
     evidence_matches = 0
     localization_matches = 0
-    per_cat: Dict[str, Dict[str, int]] = {}
-    per_rule: Dict[str, Dict[str, int]] = {}
+    per_cat: dict[str, dict[str, int]] = {}
+    per_rule: dict[str, dict[str, int]] = {}
 
-    def _rule_bucket(rule: str) -> Dict[str, int]:
+    def _rule_bucket(rule: str) -> dict[str, int]:
         return per_rule.setdefault(rule, {"tp": 0, "fp": 0, "fn": 0})
 
     for category, expected, actual, is_safe in case_results:
@@ -73,13 +107,13 @@ def compute_metrics(
             if actual:
                 safe_cases_flagged += 1
 
-        matched_actual_indices = set()
+        matched_actual_indices: set[int] = set()
         for exp in expected:
             match_idx = None
             for idx, act in enumerate(actual):
                 if idx in matched_actual_indices:
                     continue
-                if act.rule == exp.rule and (not exp.file or act.file == exp.file):
+                if match_finding(exp, act):
                     match_idx = idx
                     break
             if match_idx is not None:
@@ -90,9 +124,11 @@ def compute_metrics(
                 act = actual[match_idx]
                 if act.severity == exp.severity:
                     severity_matches += 1
-                if act.evidence:
+                if (act.evidence or "").strip():
                     evidence_matches += 1
-                if (not exp.file or act.file == exp.file) and (exp.line is None or act.line == exp.line):
+                if (not exp.file or normalize_diff_path(act.file) == normalize_diff_path(exp.file)) and (
+                    exp.line is None or act.line == exp.line
+                ):
                     localization_matches += 1
             else:
                 fn += 1

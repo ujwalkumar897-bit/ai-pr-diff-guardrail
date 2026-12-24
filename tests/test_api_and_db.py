@@ -98,6 +98,20 @@ class TestAPIAndDB(unittest.TestCase):
         self.assertEqual(limited.get("/api/v1/health").status_code, 200)
         self.assertEqual(limited.get("/api/v1/health").status_code, 429)
 
+    def test_non_dev_mode_disables_open_auth(self) -> None:
+        prod_app = TestClient(create_app(db_path=self.db_path, dev_mode=False, api_keys={}))
+        self.assertEqual(prod_app.get("/api/v1/analyses").status_code, 401)
+
+    def test_dataset_path_traversal_and_oversized_diff_rejected(self) -> None:
+        trav = self.client.post("/api/v1/evaluate?dataset_path=../../etc/passwd")
+        self.assertEqual(trav.status_code, 400)
+
+        oversized = self.client.post(
+            "/api/v1/analyze",
+            json={"title": "Huge", "diff": "+" * 600_000},
+        )
+        self.assertEqual(oversized.status_code, 422)
+
 
 if __name__ == "__main__":
     unittest.main()

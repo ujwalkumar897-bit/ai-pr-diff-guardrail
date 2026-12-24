@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Pattern, Set, Tuple
+from re import Pattern
 
 from guardrail.diff.parser import parse_unified_diff
 from guardrail.models import (
@@ -19,7 +19,7 @@ from guardrail.models import (
 )
 from guardrail.rules.config import GuardrailConfig, SuppressionRule
 
-_EXT_TO_LANG: Dict[str, str] = {
+_EXT_TO_LANG: dict[str, str] = {
     ".py": "python",
     ".js": "javascript",
     ".jsx": "javascript",
@@ -45,14 +45,14 @@ class RuleDefinition:
     severity: str
     message: str
     suggestion: str
-    cwe: Optional[str] = None
-    owasp: Optional[str] = None
+    cwe: str | None = None
+    owasp: str | None = None
     confidence: float = 0.85
-    languages: List[str] = field(default_factory=list)
+    languages: list[str] = field(default_factory=list)
     validation_status: str = ValidationStatus.POTENTIAL.value
 
 
-BUILTIN_RULES: List[RuleDefinition] = [
+BUILTIN_RULES: list[RuleDefinition] = [
     RuleDefinition(
         rule_id="possible-secret",
         pattern=re.compile(
@@ -238,7 +238,7 @@ def _is_suppression_active(sup: SuppressionRule, rule_id: str, file_path: str) -
 class RuleEngine:
     """Evaluates unified diffs against deterministic security and quality rules."""
 
-    def __init__(self, config: Optional[GuardrailConfig] = None) -> None:
+    def __init__(self, config: GuardrailConfig | None = None) -> None:
         self.config = config or GuardrailConfig()
         self._rules = list(BUILTIN_RULES)
         for custom in self.config.custom_rules:
@@ -257,7 +257,7 @@ class RuleEngine:
                 )
             )
 
-    def list_rules(self) -> List[Dict[str, object]]:
+    def list_rules(self) -> list[dict[str, object]]:
         """Return metadata for all configured rules."""
         return [
             {
@@ -278,16 +278,16 @@ class RuleEngine:
     def _effective_severity(self, rule_id: str, default_severity: str) -> str:
         return self.config.severity_overrides.get(rule_id, default_severity)
 
-    def _matching_suppression(self, rule_id: str, file_path: str) -> Optional[SuppressionRule]:
+    def _matching_suppression(self, rule_id: str, file_path: str) -> SuppressionRule | None:
         for sup in self.config.suppressions:
             if _is_suppression_active(sup, rule_id, file_path):
                 return sup
         return None
 
-    def analyze_files(self, file_diffs: List[FileDiff]) -> AnalysisResult:
-        findings: List[Finding] = []
-        suppressed: List[Finding] = []
-        seen_keys: Set[Tuple[str, str, Optional[int]]] = set()
+    def analyze_files(self, file_diffs: list[FileDiff]) -> AnalysisResult:
+        findings: list[Finding] = []
+        suppressed: list[Finding] = []
+        seen_keys: set[tuple[str, str, int | None]] = set()
         total_added = 0
         total_removed = 0
         active_files = 0
@@ -383,7 +383,7 @@ class RuleEngine:
         )
 
 
-def compute_risk(findings: List[Finding]) -> str:
+def compute_risk(findings: list[Finding]) -> str:
     severities = {f.severity for f in findings}
     if Severity.CRITICAL.value in severities:
         return RiskLevel.CRITICAL.value
@@ -394,7 +394,7 @@ def compute_risk(findings: List[Finding]) -> str:
     return RiskLevel.LOW.value
 
 
-def analyze_diff(diff_text: str, config: Optional[GuardrailConfig] = None) -> AnalysisResult:
+def analyze_diff(diff_text: str, config: GuardrailConfig | None = None) -> AnalysisResult:
     """Parse and analyze a unified diff string."""
     file_diffs = parse_unified_diff(diff_text)
     engine = RuleEngine(config=config)
