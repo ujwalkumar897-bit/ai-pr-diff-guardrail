@@ -64,10 +64,26 @@ export default function App() {
   const [keyInput, setKeyInput] = useState(() => getApiKey());
   const [toastMsg, setToastMsg] = useState('');
 
+  const searchRef = React.useRef<HTMLInputElement>(null);
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
     localStorage.setItem('guardrail_theme', dark ? 'dark' : 'light');
   }, [dark]);
+
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
+        e.preventDefault();
+        searchRef.current?.focus();
+      } else if (e.key === 'Escape') {
+        setAuthModal(false);
+        setMobileOpen(false);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const { data: health } = useQuery({
     queryKey: ['health'],
@@ -198,13 +214,14 @@ export default function App() {
 
           <div className="flex items-center gap-2">
             <input
+              ref={searchRef}
               type="text"
               value={globalSearch}
               onChange={(e) => setGlobalSearch(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') setSection('findings');
               }}
-              placeholder="Search findings..."
+              placeholder="Search findings... (/)"
               className="hidden sm:block w-48 px-2.5 py-1 rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs"
             />
             <button
@@ -263,8 +280,8 @@ export default function App() {
               onToast={showToast}
             />
           )}
-          {section === 'aireviews' && <AIReviewsPage />}
-          {section === 'findings' && <FindingsPage initialSearch={globalSearch} onToast={showToast} />}
+          {section === 'aireviews' && <AIReviewsPage demoMode={demoMode} />}
+          {section === 'findings' && <FindingsPage demoMode={demoMode} initialSearch={globalSearch} onToast={showToast} />}
           {section === 'evals' && <EvalCenterPage onToast={showToast} />}
           {section === 'benchmarks' && <BenchmarkLabPage />}
           {section === 'policies' && <PolicyPage onToast={showToast} />}

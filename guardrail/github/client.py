@@ -7,6 +7,7 @@ import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from typing import Any
@@ -47,6 +48,9 @@ class GitHubClient:
         max_retries: int = 2,
     ) -> None:
         self._token = token if token is not None else os.environ.get("GITHUB_TOKEN", "")
+        parsed = urllib.parse.urlparse(api_base.strip())
+        if parsed.scheme not in ("https", "http") or not parsed.netloc:
+            raise ValueError(f"Invalid GitHub API base URL: '{api_base}'")
         self.api_base = api_base.rstrip("/")
         self.timeout = timeout
         self.max_retries = max_retries
@@ -103,7 +107,8 @@ class GitHubClient:
 
     def list_pull_requests(self, repo: str, state: str = "open") -> list[dict[str, Any]]:
         self._validate_repo(repo)
-        data = self._request("GET", f"/repos/{repo}/pulls?state={state}&per_page=25")
+        clean_state = state if state in ("open", "closed", "all") else "open"
+        data = self._request("GET", f"/repos/{repo}/pulls?state={clean_state}&per_page=25")
         return [
             {
                 "number": int(pr["number"]),
@@ -252,6 +257,7 @@ def review_pull_request(
     use_ai_mock: bool = False,
     publish: bool = False,
     publish_inline: bool = False,
+    tenant_id: str = "default",
 ) -> dict[str, Any]:
     """Fetch PR diff, run unified ReviewService, and optionally publish idempotent comments."""
     gh = client or GitHubClient()
@@ -264,6 +270,7 @@ def review_pull_request(
         ReviewOptions(
             title=f"PR #{meta.number}: {meta.title}",
             repo_name=repo,
+            tenant_id=tenant_id,
             commit_sha=meta.head_sha,
             use_ai=use_ai,
             use_ai_mock=use_ai_mock,
@@ -278,6 +285,7 @@ def review_pull_request(
             default_branch=meta.base_ref,
             last_commit_sha=meta.head_sha,
             risk_score=outcome.result.risk,
+            tenant_id=tenant_id,
         )
 
     comment_body = format_pr_comment(meta, outcome.result, outcome.decision)
@@ -296,6 +304,7 @@ def review_pull_request(
                 action="github_comment_published",
                 resource=f"{repo}#{pr_number}",
                 detail=f"comment_id={published_comment.get('id') if isinstance(published_comment, dict) else None}",
+                tenant_id=tenant_id,
             )
 
     return {

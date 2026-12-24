@@ -5,9 +5,11 @@ import { Finding } from '../types';
 import { Card, EmptyState, StatusPill } from './ui';
 
 export function FindingsPage({
+  demoMode = false,
   initialSearch = '',
   onToast,
 }: {
+  demoMode?: boolean;
   initialSearch?: string;
   onToast: (msg: string) => void;
 }) {
@@ -17,8 +19,9 @@ export function FindingsPage({
   const [triage, setTriage] = useState('');
   const [selected, setSelected] = useState<Finding | null>(null);
 
-  const { data, isLoading } = useQuery({
+  const { data: realData, isLoading: realLoading, error: realError } = useQuery({
     queryKey: ['findings', search, severity, triage],
+    enabled: !demoMode,
     queryFn: () => {
       const p = new URLSearchParams();
       if (search) p.set('search', search);
@@ -28,9 +31,38 @@ export function FindingsPage({
     },
   });
 
-  const items: Finding[] = data?.items || [];
+  const { data: demoStats, isLoading: demoLoading, error: demoError } = useQuery({
+    queryKey: ['dashboard-stats', true, ''],
+    enabled: demoMode,
+    queryFn: () => apiFetch('/api/v1/demo/stats'),
+  });
+
+  const demoFindings: Finding[] = demoMode
+    ? ((demoStats?.recent_reviews || []) as any[])
+        .flatMap((r) => (r.findings || []) as Finding[])
+        .filter((f) => {
+          const q = search.trim().toLowerCase();
+          const matchQ =
+            !q ||
+            f.rule.toLowerCase().includes(q) ||
+            (f.file || '').toLowerCase().includes(q) ||
+            (f.message || '').toLowerCase().includes(q) ||
+            (f.cwe || '').toLowerCase().includes(q);
+          const matchSev = !severity || f.severity === severity;
+          const matchTri = !triage || (f.triage_status || 'open') === triage;
+          return matchQ && matchSev && matchTri;
+        })
+    : [];
+
+  const items: Finding[] = demoMode ? demoFindings : realData?.items || [];
+  const isLoading = demoMode ? demoLoading : realLoading;
+  const error = demoMode ? demoError : realError;
 
   async function updateTriage(id: string, status: string) {
+    if (demoMode) {
+      onToast('Demo findings are read-only; exit Demo Mode to triage persisted findings.');
+      return;
+    }
     try {
       await apiFetch(`/api/v1/findings/${id}`, {
         method: 'PATCH',
@@ -45,16 +77,19 @@ export function FindingsPage({
 
   function exportJson() {
     const blob = new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = 'guardrail-findings.json';
     a.click();
+    URL.revokeObjectURL(url);
   }
 
   return (
     <div className="space-y-4">
       <Card
-        title="Security Findings Explorer"
+        title={demoMode ? 'Security Findings Explorer (Demo Read-Only)' : 'Security Findings Explorer'}
+        subtitle={demoMode ? 'Live findings extracted from the 8 bundled sample pull requests.' : undefined}
         action={
           <div className="flex flex-wrap gap-2">
             <input
@@ -97,6 +132,8 @@ export function FindingsPage({
       >
         {isLoading ? (
           <EmptyState message="Loading findings..." />
+        ) : error ? (
+          <div className="text-xs text-rose-500 py-6">Failed to load findings: {(error as Error).message}</div>
         ) : items.length === 0 ? (
           <EmptyState message="No persisted findings match the current filters. Run a PR review first." />
         ) : (

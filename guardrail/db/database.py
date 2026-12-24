@@ -144,6 +144,95 @@ _MIGRATIONS: list[tuple[int, str]] = [
         CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_logs(tenant_id, id DESC);
         """,
     ),
+    (
+        6,
+        """
+        CREATE TABLE IF NOT EXISTS repositories_v6 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            default_branch TEXT NOT NULL DEFAULT 'main',
+            last_commit_sha TEXT NOT NULL DEFAULT '',
+            risk_score TEXT NOT NULL DEFAULT 'low',
+            status TEXT NOT NULL DEFAULT 'active',
+            open_prs INTEGER NOT NULL DEFAULT 0,
+            config_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            tenant_id TEXT NOT NULL DEFAULT 'default',
+            UNIQUE(tenant_id, name)
+        );
+        INSERT OR IGNORE INTO repositories_v6 (
+            id, name, default_branch, last_commit_sha, risk_score, status,
+            open_prs, config_json, created_at, updated_at, tenant_id
+        )
+        SELECT id, name, default_branch, last_commit_sha, risk_score, status,
+               open_prs, config_json, created_at, updated_at, tenant_id
+        FROM repositories;
+        DROP TABLE repositories;
+        ALTER TABLE repositories_v6 RENAME TO repositories;
+        CREATE INDEX IF NOT EXISTS idx_repos_tenant ON repositories(tenant_id, name);
+
+        CREATE TABLE IF NOT EXISTS findings_v6 (
+            id TEXT NOT NULL,
+            analysis_id INTEGER NOT NULL,
+            repo_name TEXT NOT NULL DEFAULT 'local/manual',
+            rule TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            confidence REAL NOT NULL DEFAULT 0.85,
+            cwe TEXT,
+            owasp TEXT,
+            file TEXT NOT NULL DEFAULT '',
+            line INTEGER,
+            message TEXT NOT NULL,
+            explanation TEXT NOT NULL DEFAULT '',
+            remediation TEXT NOT NULL DEFAULT '',
+            evidence TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'deterministic',
+            validation_status TEXT NOT NULL DEFAULT 'potential',
+            triage_status TEXT NOT NULL DEFAULT 'open',
+            rejection_reason TEXT,
+            created_at TEXT NOT NULL,
+            tenant_id TEXT NOT NULL DEFAULT 'default',
+            PRIMARY KEY (tenant_id, id)
+        );
+        INSERT OR IGNORE INTO findings_v6 (
+            id, analysis_id, repo_name, rule, severity, confidence, cwe, owasp,
+            file, line, message, explanation, remediation, evidence, source,
+            validation_status, triage_status, rejection_reason, created_at, tenant_id
+        )
+        SELECT id, analysis_id, repo_name, rule, severity, confidence, cwe, owasp,
+               file, line, message, explanation, remediation, evidence, source,
+               validation_status, triage_status, rejection_reason, created_at, tenant_id
+        FROM findings;
+        DROP TABLE findings;
+        ALTER TABLE findings_v6 RENAME TO findings;
+        CREATE INDEX IF NOT EXISTS idx_findings_analysis ON findings(analysis_id);
+        CREATE INDEX IF NOT EXISTS idx_findings_severity ON findings(severity);
+        CREATE INDEX IF NOT EXISTS idx_findings_triage ON findings(triage_status);
+        CREATE INDEX IF NOT EXISTS idx_findings_tenant ON findings(tenant_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS policies_v6 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            version TEXT NOT NULL,
+            config_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            tenant_id TEXT NOT NULL DEFAULT 'default',
+            UNIQUE(tenant_id, name)
+        );
+        INSERT OR IGNORE INTO policies_v6 (id, name, version, config_json, updated_at, tenant_id)
+        SELECT id,
+               CASE
+                   WHEN tenant_id != 'default' AND name LIKE tenant_id || ':%'
+                   THEN substr(name, length(tenant_id) + 2)
+                   ELSE name
+               END,
+               version, config_json, updated_at, tenant_id
+        FROM policies;
+        DROP TABLE policies;
+        ALTER TABLE policies_v6 RENAME TO policies;
+        """,
+    ),
 ]
 
 
@@ -245,12 +334,23 @@ class Database:
                 fid = str(f.get("id") or f"{analysis_id}-{f.get('rule')}-{f.get('line')}")
                 conn.execute(
                     """
-                    INSERT OR REPLACE INTO findings (
+                    INSERT INTO findings (
                         id, analysis_id, repo_name, rule, severity, confidence,
                         cwe, owasp, file, line, message, explanation, remediation,
                         evidence, source, validation_status, triage_status,
                         rejection_reason, created_at, tenant_id
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(tenant_id, id) DO UPDATE SET
+                        analysis_id = excluded.analysis_id,
+                        repo_name = excluded.repo_name,
+                        severity = excluded.severity,
+                        confidence = excluded.confidence,
+                        message = excluded.message,
+                        explanation = excluded.explanation,
+                        remediation = excluded.remediation,
+                        evidence = excluded.evidence,
+                        validation_status = excluded.validation_status,
+                        rejection_reason = excluded.rejection_reason
                     """,
                     (
                         fid,
@@ -276,26 +376,19 @@ class Database:
                     ),
                 )
 
-            existing_repo = conn.execute(
-                "SELECT id FROM repositories WHERE name = ? AND tenant_id = ?",
-                (repo_name, tenant_id),
-            ).fetchone()
             commit_sha = (metadata or {}).get("commit_sha", "")
-            if existing_repo:
-                conn.execute(
-                    "UPDATE repositories SET risk_score = ?, last_commit_sha = COALESCE(NULLIF(?, ''), last_commit_sha), updated_at = ? "
-                    "WHERE id = ?",
-                    (risk, commit_sha, now, existing_repo["id"]),
-                )
-            else:
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO repositories (
-                        name, risk_score, last_commit_sha, created_at, updated_at, tenant_id
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (repo_name, risk, commit_sha, now, now, tenant_id),
-                )
+            conn.execute(
+                """
+                INSERT INTO repositories (
+                    name, risk_score, last_commit_sha, created_at, updated_at, tenant_id
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(tenant_id, name) DO UPDATE SET
+                    risk_score = excluded.risk_score,
+                    last_commit_sha = COALESCE(NULLIF(excluded.last_commit_sha, ''), repositories.last_commit_sha),
+                    updated_at = excluded.updated_at
+                """,
+                (repo_name, risk, commit_sha, now, now, tenant_id),
+            )
             return analysis_id
 
     def list_analyses(
@@ -567,29 +660,26 @@ class Database:
         self, name: str, version: str, config: dict[str, Any], tenant_id: str = "default"
     ) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        key_name = name if tenant_id == "default" else f"{tenant_id}:{name}"
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO policies (name, version, config_json, updated_at, tenant_id)
                 VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(name) DO UPDATE SET
+                ON CONFLICT(tenant_id, name) DO UPDATE SET
                     version = excluded.version,
                     config_json = excluded.config_json,
-                    updated_at = excluded.updated_at,
-                    tenant_id = excluded.tenant_id
+                    updated_at = excluded.updated_at
                 """,
-                (key_name, version, json.dumps(config), now, tenant_id),
+                (name, version, json.dumps(config), now, tenant_id),
             )
 
     def get_policy(
         self, name: str = "default", tenant_id: str = "default"
     ) -> dict[str, Any] | None:
-        key_name = name if tenant_id == "default" else f"{tenant_id}:{name}"
         with self._connect() as conn:
             r = conn.execute(
                 "SELECT * FROM policies WHERE name = ? AND tenant_id = ?",
-                (key_name, tenant_id),
+                (name, tenant_id),
             ).fetchone()
         if r is None:
             return None
@@ -763,5 +853,9 @@ class Database:
     def prune_old_records(self, retention_days: int = 90) -> int:
         cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
         with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM findings WHERE analysis_id IN (SELECT id FROM analyses WHERE created_at < ?)",
+                (cutoff,),
+            )
             cur = conn.execute("DELETE FROM analyses WHERE created_at < ?", (cutoff,))
             return cur.rowcount

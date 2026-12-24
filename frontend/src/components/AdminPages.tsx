@@ -14,17 +14,23 @@ export function RepositoriesPage({
   const [search, setSearch] = useState('');
   const [newName, setNewName] = useState('');
 
-  const { data: realRepos } = useQuery({
+  const { data: realRepos, isLoading: reposLoading, error: reposError } = useQuery({
     queryKey: ['repositories', search],
+    enabled: !demoMode,
     queryFn: () => apiFetch(`/api/v1/repositories${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   });
-  const { data: demoWs } = useQuery({
+  const { data: demoWs, isLoading: demoLoading, error: demoError } = useQuery({
     queryKey: ['demo-workspace'],
     queryFn: () => apiFetch('/api/v1/demo/workspace'),
     enabled: demoMode,
   });
 
-  const items = demoMode ? demoWs?.repositories || [] : realRepos?.items || [];
+  const isLoading = demoMode ? demoLoading : reposLoading;
+  const error = demoMode ? demoError : reposError;
+  const rawItems = demoMode ? demoWs?.repositories || [] : realRepos?.items || [];
+  const items = demoMode && search
+    ? rawItems.filter((r: any) => String(r.name || '').toLowerCase().includes(search.toLowerCase()))
+    : rawItems;
 
   async function connectRepo() {
     if (!newName.trim()) return onToast('Enter owner/repo');
@@ -73,9 +79,14 @@ export function RepositoriesPage({
         </div>
       }
     >
-      {items.length === 0 ? (
+      {isLoading ? (
+        <EmptyState message="Loading repositories..." />
+      ) : error ? (
+        <div className="text-xs text-rose-500 py-6">Failed to load repositories: {(error as Error).message}</div>
+      ) : items.length === 0 ? (
         <EmptyState message="No repositories connected yet. Connect a repository or run a PR scan." />
       ) : (
+        <div className="overflow-auto">
         <table className="w-full text-xs">
           <thead>
             <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
@@ -98,23 +109,40 @@ export function RepositoriesPage({
             ))}
           </tbody>
         </table>
+        </div>
       )}
     </Card>
   );
 }
 
-export function AIReviewsPage() {
-  const { data } = useQuery({
+export function AIReviewsPage({ demoMode = false }: { demoMode?: boolean }) {
+  const { data: realData, isLoading: realLoading, error: realError } = useQuery({
     queryKey: ['ai-reviews'],
+    enabled: !demoMode,
     queryFn: () => apiFetch('/api/v1/analyses?limit=25'),
   });
-  const items = data?.items || [];
+  const { data: demoStats, isLoading: demoLoading, error: demoError } = useQuery({
+    queryKey: ['dashboard-stats', true, ''],
+    enabled: demoMode,
+    queryFn: () => apiFetch('/api/v1/demo/stats'),
+  });
+  const items = demoMode ? demoStats?.recent_reviews || [] : realData?.items || [];
+  const isLoading = demoMode ? demoLoading : realLoading;
+  const error = demoMode ? demoError : realError;
 
   return (
-    <Card title="AI Code Review & Validation Telemetry">
-      {items.length === 0 ? (
+    <Card
+      title={demoMode ? 'AI Code Review Telemetry (Demo)' : 'AI Code Review & Validation Telemetry'}
+      subtitle={demoMode ? 'Live telemetry from deterministic analysis of the 8 bundled sample PRs.' : undefined}
+    >
+      {isLoading ? (
+        <EmptyState message="Loading review telemetry..." />
+      ) : error ? (
+        <div className="text-xs text-rose-500 py-6">Failed to load reviews: {(error as Error).message}</div>
+      ) : items.length === 0 ? (
         <EmptyState message="No PR reviews recorded yet." />
       ) : (
+        <div className="overflow-auto">
         <table className="w-full text-xs">
           <thead>
             <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
@@ -132,7 +160,7 @@ export function AIReviewsPage() {
               const det = (a.findings || []).filter((f: any) => f.source === 'deterministic').length;
               const ai = (a.findings || []).filter((f: any) => f.source === 'ai').length;
               return (
-                <tr key={a.id} className="border-b border-zinc-200/40 dark:border-zinc-800/40">
+                <tr key={a.pr_id || a.id} className="border-b border-zinc-200/40 dark:border-zinc-800/40">
                   <td className="py-2">
                     <div className="font-medium">{a.title}</div>
                     <div className="text-[11px] text-zinc-500">{a.repo_name}</div>
@@ -147,6 +175,7 @@ export function AIReviewsPage() {
             })}
           </tbody>
         </table>
+        </div>
       )}
     </Card>
   );
@@ -329,7 +358,7 @@ export function PolicyPage({ onToast }: { onToast: (msg: string) => void }) {
 
 export function AuditLogsPage() {
   const [search, setSearch] = useState('');
-  const { data } = useQuery({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['audit-logs', search],
     queryFn: () => apiFetch(`/api/v1/audit-logs${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   });
@@ -348,9 +377,14 @@ export function AuditLogsPage() {
         />
       }
     >
-      {items.length === 0 ? (
+      {isLoading ? (
+        <EmptyState message="Loading audit logs..." />
+      ) : error ? (
+        <div className="text-xs text-rose-500 py-6">Failed to load audit logs: {(error as Error).message}</div>
+      ) : items.length === 0 ? (
         <EmptyState message="No audit events recorded yet." />
       ) : (
+        <div className="overflow-auto">
         <table className="w-full text-xs">
           <thead>
             <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
@@ -375,6 +409,7 @@ export function AuditLogsPage() {
             ))}
           </tbody>
         </table>
+        </div>
       )}
     </Card>
   );
@@ -539,9 +574,13 @@ export function SettingsPage({ onToast }: { onToast: (msg: string) => void }) {
     if (!window.confirm('Revoke this API key? Any client using it will immediately lose access.')) {
       return;
     }
-    await apiFetch(`/api/v1/auth/keys/${id}`, { method: 'DELETE' });
-    qc.invalidateQueries({ queryKey: ['api-keys'] });
-    onToast('API key revoked');
+    try {
+      await apiFetch(`/api/v1/auth/keys/${id}`, { method: 'DELETE' });
+      qc.invalidateQueries({ queryKey: ['api-keys'] });
+      onToast('API key revoked');
+    } catch (e) {
+      onToast((e as Error).message);
+    }
   }
 
   return (
@@ -616,6 +655,7 @@ export function SettingsPage({ onToast }: { onToast: (msg: string) => void }) {
       </div>
 
       <Card title="Deterministic Security Rules Catalog">
+        <div className="overflow-auto">
         <table className="w-full text-xs">
           <thead>
             <tr className="border-b border-zinc-200 dark:border-zinc-800 text-zinc-500">
@@ -636,6 +676,7 @@ export function SettingsPage({ onToast }: { onToast: (msg: string) => void }) {
             ))}
           </tbody>
         </table>
+        </div>
       </Card>
     </div>
   );

@@ -325,7 +325,6 @@ def _classify_detection_context(
             if rule_id == "possible-secret" and not _SYNTHETIC_SECRET_RE.search(stripped):
                 return DetectionContext.PRODUCTION_CODE.value
             return DetectionContext.TEST_FIXTURE.value
-            return DetectionContext.TEST_FIXTURE.value
         if rule_id == "possible-secret":
             return (
                 DetectionContext.TEST_FIXTURE.value

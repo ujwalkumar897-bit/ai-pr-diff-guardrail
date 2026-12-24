@@ -1,8 +1,8 @@
-# API Reference (`v1.0.0`)
+# API Reference (`v1.0.1`)
 
 OpenAPI interactive docs are served at `/api/docs`.
 
-- `GET /api/v1/health`, `GET /api/v1/ready`: Liveness and DB migration readiness checks.
+- `GET /api/v1/health`, `GET /api/v1/ready`: Liveness and DB migration readiness checks (schema v6).
 - `GET /api/v1/dashboard/stats?days=7`: Aggregated KPIs, severity/policy distributions, repo rankings, and recent reviews (tenant-isolated, optional day window).
 - `POST /api/v1/analyze`: Analyze a diff through `ReviewService` and persist to SQLite.
 - `GET /api/v1/demo/workspace`, `GET /api/v1/demo/stats`, `POST /api/v1/demo/analyze`: Isolated interactive Demo Mode powered by `samples/`.

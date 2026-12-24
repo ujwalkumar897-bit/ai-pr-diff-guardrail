@@ -26,6 +26,8 @@ export function PullRequestsPage({
   const [sevFilter, setSevFilter] = useState('');
   const [srcFilter, setSrcFilter] = useState('');
   const [valFilter, setValFilter] = useState('');
+  const [cweFilter, setCweFilter] = useState('');
+  const [fileFilter, setFileFilter] = useState('');
 
   const { data: demoWs } = useQuery({
     queryKey: ['demo-workspace'],
@@ -61,7 +63,7 @@ export function PullRequestsPage({
     try {
       const endpoint = demoMode ? '/api/v1/demo/analyze' : '/api/v1/analyze';
       const body = demoMode
-        ? { title, diff: diffText, use_ai_mock: useAiMock }
+        ? { title, repo_name: repoName, diff: diffText, use_ai_mock: useAiMock }
         : { title, repo_name: repoName, diff: diffText, fail_on_risk: failOnRisk, use_ai_mock: useAiMock };
       const res = await apiFetch<ReviewRecord>(endpoint, {
         method: 'POST',
@@ -82,18 +84,25 @@ export function PullRequestsPage({
     if (!activeReview) return;
     if (fmt === 'json') {
       const blob = new Blob([JSON.stringify(activeReview, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
+      a.href = url;
       a.download = 'guardrail-pr-review.json';
       a.click();
+      URL.revokeObjectURL(url);
     } else {
       const rows = (activeReview.findings || [])
         .map((f) => `| ${f.severity} | ${f.rule} | ${f.file}:${f.line || '-'} | ${f.message} |`)
         .join('\n');
-      navigator.clipboard.writeText(
-        `## Guardrail Review (${activeReview.risk})\n\n| Severity | Rule | Location | Message |\n|---|---|---|---|\n${rows || '| - | - | - | Clean |'}`
-      );
-      onToast('Markdown report copied');
+      const md = `## Guardrail Review (${activeReview.risk})\n\n| Severity | Rule | Location | Message |\n|---|---|---|---|\n${rows || '| - | - | - | Clean |'}`;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(md)
+          .then(() => onToast('Markdown report copied'))
+          .catch(() => onToast('Clipboard access unavailable'));
+      } else {
+        onToast('Clipboard API unavailable in this browser context');
+      }
     }
   }
 
@@ -101,7 +110,9 @@ export function PullRequestsPage({
     (f) =>
       (!sevFilter || f.severity === sevFilter) &&
       (!srcFilter || f.source === srcFilter) &&
-      (!valFilter || f.validation_status === valFilter)
+      (!valFilter || f.validation_status === valFilter) &&
+      (!cweFilter || (f.cwe || '').toLowerCase().includes(cweFilter.toLowerCase())) &&
+      (!fileFilter || f.file.toLowerCase().includes(fileFilter.toLowerCase()))
   );
 
   return (
@@ -243,6 +254,20 @@ export function PullRequestsPage({
               <option value="validated">Validated</option>
               <option value="potential">Potential</option>
             </select>
+            <input
+              type="text"
+              value={cweFilter}
+              onChange={(e) => setCweFilter(e.target.value)}
+              placeholder="Filter CWE (e.g. CWE-89)"
+              className="w-36 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs"
+            />
+            <input
+              type="text"
+              value={fileFilter}
+              onChange={(e) => setFileFilter(e.target.value)}
+              placeholder="Filter file path"
+              className="w-36 px-2 py-1 rounded border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 text-xs"
+            />
           </div>
 
           <DiffViewer diffText={activeReview.diff_text || diffText} findings={filteredFindings} />
