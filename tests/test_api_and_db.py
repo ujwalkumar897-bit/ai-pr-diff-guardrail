@@ -211,6 +211,24 @@ class TestAPIAndDB(unittest.TestCase):
         ):
             self.assertIn(view_id, html)
 
+    def test_frontend_javascript_syntax_valid(self) -> None:
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        html = self.client.get("/").text
+        js = html.split("<script>")[1].split("</script>")[0]
+        with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+            tf.write(js)
+            path = tf.name
+        try:
+            proc = subprocess.run([node, "--check", path], capture_output=True, text=True, check=False)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+        finally:
+            Path(path).unlink(missing_ok=True)
+
 
 if __name__ == "__main__":
     unittest.main()

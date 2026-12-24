@@ -548,8 +548,8 @@ def create_app(
             "medium_missing_tests": [
                 Finding(rule="security-change-without-test-hint", severity="medium", cwe="CWE-693", message="No test hint", evidence="app/auth.py")
             ],
-            "low_todo_marker": [
-                Finding(rule="unfinished-change", severity="low", message="TODO marker", evidence="unfinished-change sample evidence")
+            "low_pending_marker": [
+                Finding(rule="unfinished-change", severity="low", message="Pending cleanup marker", evidence="unfinished-change sample evidence")
             ],
         }
         previews = {}

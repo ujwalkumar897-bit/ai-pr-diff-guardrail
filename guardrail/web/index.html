@@ -618,7 +618,7 @@
       },
       clean: {
         title: 'refactor: currency formatting helper',
-        diff: `diff --git a/app/formatting.py b/app/formatting.py\n--- a/app/formatting.py\n+++ b/app/formatting.py\n@@ -1,2 +1,3 @@\n+def format_currency(amount: float) -> str:\n+    return f"$${amount:,.2f}"\n`.replace('$$', '$')
+        diff: 'diff --git a/app/formatting.py b/app/formatting.py\n--- a/app/formatting.py\n+++ b/app/formatting.py\n@@ -1,2 +1,3 @@\n+def format_currency(amount: float) -> str:\n+    return f"${amount:,.2f}"\n'
       }
     };
 
