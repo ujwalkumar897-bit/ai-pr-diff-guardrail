@@ -1,3 +1,10 @@
+FROM node:20-slim AS frontend-builder
+WORKDIR /frontend
+COPY frontend/package.json frontend/package-lock.json* ./
+RUN npm ci --no-audit --no-fund
+COPY frontend ./
+RUN npm run build
+
 FROM python:3.11-slim
 
 RUN useradd --create-home --shell /bin/bash guardrail
@@ -8,7 +15,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY guardrail ./guardrail
 COPY evals ./evals
+COPY samples ./samples
 COPY sample.diff ./
+COPY --from=frontend-builder /frontend/dist ./frontend/dist
 RUN pip install --no-cache-dir --no-deps . && chown -R guardrail:guardrail /app
 
 USER guardrail

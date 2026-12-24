@@ -21,7 +21,7 @@ class TestAPIAndDB(unittest.TestCase):
     def test_frontend_serves_html(self) -> None:
         resp = self.client.get("/")
         self.assertEqual(resp.status_code, 200)
-        self.assertIn("Guardrail AI", resp.text)
+        self.assertIn("Guardrail", resp.text)
 
     def test_health_and_ready_endpoints(self) -> None:
         self.assertEqual(self.client.get("/api/v1/health").status_code, 200)
@@ -195,21 +195,22 @@ class TestAPIAndDB(unittest.TestCase):
         )
 
     def test_frontend_contains_all_enterprise_sections(self) -> None:
-        html = self.client.get("/").text
-        for view_id in (
-            "view-overview",
-            "view-repositories",
-            "view-prs",
-            "view-findings",
-            "view-aireviews",
-            "view-evals",
-            "view-benchmarks",
-            "view-policies",
-            "view-audit",
-            "view-integrations",
-            "view-settings",
+        app_tsx = Path("frontend/src/App.tsx").read_text(encoding="utf-8")
+        for nav_id in (
+            "overview",
+            "repositories",
+            "prs",
+            "aireviews",
+            "findings",
+            "evals",
+            "benchmarks",
+            "policies",
+            "audit",
+            "integrations",
+            "docs",
+            "settings",
         ):
-            self.assertIn(view_id, html)
+            self.assertIn(f"id: '{nav_id}'", app_tsx)
 
     def test_frontend_javascript_syntax_valid(self) -> None:
         import shutil
@@ -218,7 +219,7 @@ class TestAPIAndDB(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             self.skipTest("node not installed")
-        html = self.client.get("/").text
+        html = Path("guardrail/web/index.html").read_text(encoding="utf-8")
         js = html.split("<script>")[1].split("</script>")[0]
         with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
             tf.write(js)

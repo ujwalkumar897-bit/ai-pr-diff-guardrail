@@ -1,0 +1,20 @@
+{
+  "version": "1.0.0-sample-secure",
+  "description": "Secure coding examples that should produce zero false positives.",
+  "cases": [
+    {
+      "id": "sample-safe-sql-refactor",
+      "category": "safe",
+      "description": "Parameterized SQL replacement",
+      "diff": "diff --git a/app/orders.py b/app/orders.py\n--- a/app/orders.py\n+++ b/app/orders.py\n@@ -1,4 +1,4 @@\n def get_orders_by_user(cursor, email: str):\n-    cursor.execute(f\"SELECT id, total FROM orders WHERE email = '{email}'\")\n+    cursor.execute(\"SELECT id, total FROM orders WHERE email = ?\", (email,))\n     return cursor.fetchall()\n",
+      "expected_findings": []
+    },
+    {
+      "id": "sample-safe-hmac",
+      "category": "safe",
+      "description": "Constant-time digest comparison",
+      "diff": "diff --git a/app/tokens.py b/app/tokens.py\n--- a/app/tokens.py\n+++ b/app/tokens.py\n@@ -1,2 +1,4 @@\n import hashlib, hmac\n+def verify(a: str, b: str) -> bool:\n+    return hmac.compare_digest(hashlib.sha256(a.encode()).hexdigest(), b)\n",
+      "expected_findings": []
+    }
+  ]
+}

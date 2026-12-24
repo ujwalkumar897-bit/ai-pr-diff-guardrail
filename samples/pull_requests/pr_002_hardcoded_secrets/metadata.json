@@ -1,0 +1,10 @@
+{
+  "id": "pr_002_hardcoded_secrets",
+  "number": 102,
+  "repository": "acme/payment-processing-service",
+  "title": "chore: configure gateway client and TLS",
+  "author": "sam-backend",
+  "source_branch": "chore/gateway-cfg",
+  "target_branch": "main",
+  "commit_sha": "a1b2c3d4e5f60002"
+}

@@ -1,0 +1,97 @@
+{
+  "pr_001_sql_injection": [
+    {
+      "rule": "sql-injection-risk",
+      "severity": "high",
+      "file": "app/orders.py",
+      "line": 3,
+      "cwe": "CWE-89",
+      "detection_context": "production_code"
+    }
+  ],
+  "pr_002_hardcoded_secrets": [
+    {
+      "rule": "possible-secret",
+      "severity": "high",
+      "file": "app/gateway.py",
+      "line": 2,
+      "cwe": "CWE-798",
+      "detection_context": "production_code"
+    },
+    {
+      "rule": "tls-verification-disabled",
+      "severity": "high",
+      "file": "app/gateway.py",
+      "line": 4,
+      "cwe": "CWE-295",
+      "detection_context": "production_code"
+    }
+  ],
+  "pr_003_command_injection": [
+    {
+      "rule": "command-injection-risk",
+      "severity": "critical",
+      "file": "app/backup.py",
+      "line": 3,
+      "cwe": "CWE-78",
+      "detection_context": "production_code"
+    },
+    {
+      "rule": "dangerous-exec",
+      "severity": "high",
+      "file": "app/backup.py",
+      "line": 3,
+      "cwe": "CWE-94",
+      "detection_context": "production_code"
+    }
+  ],
+  "pr_004_weak_authentication": [
+    {
+      "rule": "weak-auth-check",
+      "severity": "high",
+      "file": "app/auth/session.py",
+      "line": 2,
+      "cwe": "CWE-287",
+      "detection_context": "production_code"
+    },
+    {
+      "rule": "security-change-without-test-hint",
+      "severity": "medium",
+      "file": "app/auth/session.py",
+      "line": 2,
+      "cwe": "CWE-693",
+      "detection_context": "production_code"
+    }
+  ],
+  "pr_005_insecure_crypto": [
+    {
+      "rule": "insecure-crypto",
+      "severity": "medium",
+      "file": "app/crypto.py",
+      "line": 3,
+      "cwe": "CWE-327",
+      "detection_context": "production_code"
+    }
+  ],
+  "pr_006_secure_refactoring": [],
+  "pr_007_path_traversal": [
+    {
+      "rule": "path-traversal-risk",
+      "severity": "high",
+      "file": "app/templates.py",
+      "line": 2,
+      "cwe": "CWE-22",
+      "detection_context": "production_code"
+    }
+  ],
+  "pr_008_unsafe_deserialization": [
+    {
+      "rule": "unsafe-deserialization",
+      "severity": "high",
+      "file": "app/cache.py",
+      "line": 3,
+      "cwe": "CWE-502",
+      "detection_context": "production_code"
+    }
+  ]
+}

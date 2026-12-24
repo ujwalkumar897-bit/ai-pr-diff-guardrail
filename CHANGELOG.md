@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0 — Enterprise Release
+- **React + TypeScript + Vite SaaS Frontend (`frontend/`)**: Complete enterprise UI built with React 18, TypeScript, Tailwind CSS, Recharts, TanStack Query, and Lucide Icons across 12 functional pages (Overview, Repositories, Pull Requests with Unified/Split Diff Viewer, AI Code Reviews, Security Findings Explorer, Evaluation Center, Benchmark Lab, Policy Management + Live Preview, Audit Logs, Integrations, Documentation, and Settings) with Dark/Light themes.
+- **6 Realistic Sample Projects & Interactive Demo Mode (`samples/`)**: Added 6 sample repositories (Secure Python API, Vulnerable Python API, Node.js E-commerce API, Secure Auth Service, Vulnerable Auth Service, Payment Processing Service), 8 pull requests, 6 `.diff` files, 3 evaluation datasets, verified expected results, and isolated `/api/v1/demo/*` endpoints.
+- **GitHub Webhook Receiver**: Added `POST /api/v1/github/webhook` with HMAC-SHA256 `X-Hub-Signature-256` signature verification.
+- **Multi-Stage Docker & CI**: Updated `Dockerfile` to build `frontend/dist` and copy `samples/`, and updated `.github/workflows/ci.yml` to run TypeScript check, Vite build, and sample evaluation benchmarks.
+- **Full Documentation Suite (`docs/`)**: Added architecture, API reference, security model, AI evaluation, demo guide, deployment, troubleshooting, and contributing docs.
+
 ## 0.4.1 — Context-Aware Security Fixtures & PR Validation
 - Added `detection_context` (`production_code`, `test_fixture`, `eval_dataset`, `documentation`) to `Finding` and Markdown PR reports.
 - Added controlled `EvalDataset` provenance validation (`_validate_eval_dataset_provenance`) so ground-truth vulnerable cases in `evals/datasets/*.json` are classified as `eval_dataset` advisory fixtures while non-eval JSON files and real credential prefixes (`AKIA...`, `ghp_...`, private keys) remain strict `high`/`BLOCK`.

@@ -1,0 +1,8 @@
+diff --git a/app/orders.py b/app/orders.py
+--- a/app/orders.py
++++ b/app/orders.py
+@@ -1,4 +1,4 @@
+ def get_orders_by_user(cursor, email: str):
+-    cursor.execute(f"SELECT id, total FROM orders WHERE email = '{email}'")
++    cursor.execute("SELECT id, total FROM orders WHERE email = ?", (email,))
+     return cursor.fetchall()

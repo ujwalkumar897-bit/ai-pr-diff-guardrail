@@ -1,90 +1,84 @@
-# AI-First PR Diff Guardrail & Evaluation Runner
+# AI-First PR Diff Guardrail (`v1.0.0`)
 
-An intelligent, production-oriented **Pull Request Security, Quality, and Evaluation Platform** built with Python, FastAPI, Pydantic, and SQLite.
+**An Enterprise-Grade Applied AI Developer Security, Code Review & Evaluation Platform**
 
-## Problem Statement
+AI-First PR Diff Guardrail combines **deterministic CWE/OWASP security rules**, **context-aware fixture classification**, **schema-validated AI code review**, **evidence-grounding validation**, **configurable CI policy gates**, **reproducible AI evaluation benchmarks**, and a **React + TypeScript + FastAPI SaaS dashboard** with an **Interactive Demo Mode** and **6 realistic sample projects**.
 
-Modern engineering teams rely on AI coding assistants that accelerate delivery but can introduce hardcoded secrets, injection flaws, disabled TLS checks, missing tests, and subtle regressions. Traditional CI pipelines verify whether tests pass—not whether a pull request introduces security risks or whether an AI reviewer is accurate.
+---
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    PR[Unified Git Diff / GitHub PR] --> Parser[Diff Parser]
-    Parser --> Rules[Deterministic Rule Engine]
-    Parser --> AI[AI Reviewer - OpenAI Compatible]
-    AI --> Validator[Finding Validation Layer]
-    Rules --> Aggregator[Finding Aggregator]
-    Validator --> Aggregator
-    Aggregator --> Policy[Policy Gate: PASS / WARN / BLOCK / ERROR]
-    Aggregator --> DB[(SQLite / PostgreSQL-ready)]
-    Eval[Versioned Eval Runner] --> Rules
+    PR[PR Diff / GitHub Webhook / Demo Sample] --> Service[Unified ReviewService]
+    Service --> Parser[Unified Diff Parser]
+    Parser --> Rules[Deterministic Rule Engine + Context Classifier]
+    Parser --> AI[AIReviewer - OpenAI Compatible]
+    AI --> Validator[FindingValidator: File, Line, Evidence, Dedup]
+    Rules --> Policy[PolicyEngine: PASS / WARN / BLOCK / ERROR]
+    Validator --> Policy
+    Policy --> DB[(SQLite Migrations v1-v4)]
+    Policy --> UI[React + TypeScript + Tailwind + Recharts UI]
 ```
 
 ## Key Features
+- **Unified 10-Step Review Pipeline**: Single `ReviewService` powering FastAPI, CLI, GitHub PR reviews, and Demo Mode.
+- **Deterministic + Context-Aware Security Engine**: Detects hardcoded secrets (`CWE-798`), SQLi (`CWE-89`), command injection (`CWE-78`), path traversal (`CWE-22`), unsafe deserialization (`CWE-502`), disabled TLS (`CWE-295`), insecure crypto (`CWE-327`), auth bypass (`CWE-287`), info exposure (`CWE-200`), and missing security tests (`CWE-693`), separating `production_code` from `test_fixture` and `eval_dataset`.
+- **Evidence-Grounded AI Review**: Pydantic-validated LLM outputs verified against real diff lines and verbatim evidence, with prompt-injection isolation, bounded retries, token/cost tracking, and fail-closed `ERROR` handling.
+- **Interactive SaaS Dashboard**: Built with React 18, TypeScript, Vite, Tailwind CSS, Recharts, Lucide Icons, and TanStack Query — 12 sidebar views, Dark/Light themes, Unified/Split diff viewer, Findings triage, Evaluation Center, Benchmark Lab, Policy Live Preview, Audit Logs, and Interactive Demo Mode.
+- **6 Realistic Sample Projects & 8 Sample PRs**: Immediate hands-on demonstration under `samples/` with verified expected outputs.
 
-- **Deterministic Security & Quality Engine**: Detects secrets (`CWE-798`), SQL injection (`CWE-89`), command injection (`CWE-78`), path traversal (`CWE-22`), unsafe deserialization (`CWE-502`), disabled TLS (`CWE-295`), insecure crypto (`CWE-327`), auth bypass (`CWE-287`), info exposure (`CWE-200`), and missing security tests (`CWE-693`), with rule suppressions and custom rules.
-- **Provider-Independent AI Reviewer**: OpenAI-compatible HTTP client with retries, timeouts, rate limiting, token/cost tracking, strict Pydantic schema validation, and `<UNTRUSTED_DIFF>` prompt-injection isolation.
-- **Finding Validation Engine**: Verifies that AI findings reference real files, changed lines, and verbatim evidence in the diff, deduplicates findings, and records rejection reasons.
-- **Enterprise Policy Gate**: Evaluates `PASS`, `WARN`, `BLOCK`, and fail-closed `ERROR` decisions with time-bound exemptions and configurable severity thresholds.
-- **Evaluation Runner**: Computes Precision, Recall, F1, False-Positive Rate, False-Negative Rate, Severity Accuracy, Evidence Accuracy, Localization Accuracy, and per-rule/category metrics against versioned datasets (`evals/datasets/v1.json`).
-- **GitHub PR Integration**: Fetches PR metadata/diffs and posts idempotent, file-grouped Markdown review comments.
-- **Enterprise FastAPI & Web Dashboard**: Versioned `/api/v1/*` endpoints, optional API key RBAC, rate limiting, SQLite migrations, structured JSON logging, and a multi-view developer-security dashboard.
+## Technology Stack
+- **Backend**: Python 3.10+, FastAPI, Pydantic v2, SQLite (schema migrations v1–v4), Uvicorn
+- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Recharts, TanStack Query, Lucide Icons
+- **DevOps**: Multi-stage Docker, Docker Compose, GitHub Actions (Ruff, Mypy, Pytest, Vite build, Evals, Docker build)
 
-## Quick Start
+## Local Setup & Quick Start
 
 ```bash
+# 1. Install Python dependencies
 pip install -r requirements.txt
+
+# 2. Build the React + TypeScript frontend
+cd frontend
+npm install
+npm run build
+cd ..
+
+# 3. Start the full-stack application (open http://127.0.0.1:8000)
 python -m guardrail serve --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000` in your browser.
+Click **Launch Interactive Demo** in the dashboard to test all 8 sample PRs immediately without configuring external API keys or GitHub tokens.
 
-## CLI Examples
+## CLI Usage
 
 ```bash
-# Deterministic diff analysis
-python -m guardrail analyze --diff sample.diff --format markdown --enforce-policy
-
-# Analyze with AI review (requires GUARDRAIL_LLM_API_KEY or OPENAI_API_KEY)
-python -m guardrail analyze --diff sample.diff --use-ai --enforce-policy
-
-# Run evaluation benchmark
+python -m guardrail analyze --diff samples/diffs/sql_injection.diff --format markdown --enforce-policy
 python -m guardrail eval --dataset evals/datasets/v1.json
-
-# Review a GitHub PR (dry-run by default; add --publish to post comment)
-python -m guardrail github review --repo owner/repository --pr 123
-
-# List rules, check history, or run diagnostics
+python -m guardrail eval --dataset samples/datasets/security_regression.json
 python -m guardrail rules list
-python -m guardrail history
 python -m guardrail doctor
 ```
 
-## Environment Variables
-
-See [`.env.example`](.env.example) for all supported variables (`GUARDRAIL_LLM_API_KEY`, `GUARDRAIL_LLM_MODEL`, `GITHUB_TOKEN`, `GUARDRAIL_API_KEY`, `GUARDRAIL_CORS_ORIGINS`).
+## Documentation
+- [docs/architecture.md](docs/architecture.md)
+- [docs/api-reference.md](docs/api-reference.md)
+- [docs/security-model.md](docs/security-model.md)
+- [docs/ai-evaluation.md](docs/ai-evaluation.md)
+- [docs/demo-guide.md](docs/demo-guide.md)
+- [docs/deployment.md](docs/deployment.md)
+- [docs/troubleshooting.md](docs/troubleshooting.md)
+- [docs/contributing.md](docs/contributing.md)
 
 ## Testing
 
 ```bash
+ruff check guardrail tests
+mypy guardrail
 python -m pytest -v
+cd frontend && npm run typecheck && npm run build
 ```
 
-## Documentation
-
-- [ARCHITECTURE.md](ARCHITECTURE.md) — System layers and design decisions
-- [API.md](API.md) — Versioned REST API & RBAC reference
-- [SECURITY.md](SECURITY.md) — Threat model & security controls
-- [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — Setup, auth, and migration troubleshooting
-- [CHANGELOG.md](CHANGELOG.md) — Release history
-
-## Limitations
-
-- Deterministic rules use regex heuristics and are not a replacement for full AST-based SAST or dependency SCA scanners.
-- Local persistence uses SQLite by default; production multi-instance deployments should use a managed PostgreSQL backend.
-- Docker, `ruff`, and `mypy` are configured for CI/CD and require those tools to be installed locally if run outside GitHub Actions.
-
 ## License
-
 MIT License — see [LICENSE](LICENSE).

@@ -1,0 +1,34 @@
+{
+  "version": "1.0.0-sample-regression",
+  "description": "Sample security regression dataset covering SQLi, secrets, command injection, path traversal, and deserialization.",
+  "cases": [
+    {
+      "id": "sample-sqli",
+      "category": "injection",
+      "description": "Dynamic f-string in SQL execute",
+      "diff": "diff --git a/app/orders.py b/app/orders.py\n--- a/app/orders.py\n+++ b/app/orders.py\n@@ -1,3 +1,5 @@\n def get_orders_by_user(cursor, email: str):\n+    # Dynamic string interpolation in SQL query\n+    cursor.execute(f\"SELECT id, total FROM orders WHERE email = '{email}'\")\n+    return cursor.fetchall()\n",
+      "expected_findings": [
+        { "rule": "sql-injection-risk", "severity": "high", "file": "app/orders.py", "line": 3 }
+      ]
+    },
+    {
+      "id": "sample-cmd-inj",
+      "category": "injection",
+      "description": "Command injection with shell=True",
+      "diff": "diff --git a/app/backup.py b/app/backup.py\n--- a/app/backup.py\n+++ b/app/backup.py\n@@ -1,2 +1,4 @@\n import subprocess\n+def run_backup(target_dir: str):\n+    subprocess.run(f\"tar -czf backup.tar.gz {target_dir}\", shell=True)\n",
+      "expected_findings": [
+        { "rule": "command-injection-risk", "severity": "critical", "file": "app/backup.py", "line": 3 },
+        { "rule": "dangerous-exec", "severity": "high", "file": "app/backup.py", "line": 3 }
+      ]
+    },
+    {
+      "id": "sample-pickle",
+      "category": "deserialization",
+      "description": "Unsafe pickle.loads call",
+      "diff": "diff --git a/app/cache.py b/app/cache.py\n--- a/app/cache.py\n+++ b/app/cache.py\n@@ -1,2 +1,4 @@\n import pickle\n+def load_session(raw: bytes):\n+    return pickle.loads(raw)\n",
+      "expected_findings": [
+        { "rule": "unsafe-deserialization", "severity": "high", "file": "app/cache.py", "line": 3 }
+      ]
+    }
+  ]
+}

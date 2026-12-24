@@ -1,0 +1,7 @@
+diff --git a/app/cache.py b/app/cache.py
+--- a/app/cache.py
++++ b/app/cache.py
+@@ -1,2 +1,4 @@
+ import pickle
++def load_session(raw: bytes):
++    return pickle.loads(raw)

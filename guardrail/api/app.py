@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import time
@@ -14,6 +15,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from guardrail import __version__
@@ -30,7 +32,12 @@ from guardrail.rules.config import GuardrailConfig, PolicyConfig
 from guardrail.rules.engine import RuleEngine
 
 _WEB_DIR = Path(__file__).resolve().parent.parent / "web"
-_ALLOWED_DATASETS_DIR = Path("evals/datasets").resolve()
+_FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+_SAMPLES_DIR = Path(__file__).resolve().parent.parent.parent / "samples"
+_ALLOWED_DATASETS_DIRS = [
+    Path("evals/datasets").resolve(),
+    Path("samples/datasets").resolve(),
+]
 _VALID_ROLES = {"admin", "reviewer", "viewer"}
 _VALID_TRIAGE = {"open", "acknowledged", "resolved", "false_positive"}
 _MAX_DIFF_BYTES = 512_000
@@ -84,6 +91,13 @@ class APIKeyCreateRequest(BaseModel):
     role: str = Field(default="reviewer", pattern="^(admin|reviewer|viewer)$")
 
 
+class DemoAnalyzeRequest(BaseModel):
+    pr_id: str | None = Field(default=None, max_length=120)
+    diff: str | None = Field(default=None, max_length=_MAX_DIFF_BYTES)
+    title: str = Field(default="Demo PR", max_length=200)
+    use_ai_mock: bool = False
+
+
 class _SlidingWindowLimiter:
     def __init__(self, max_requests: int = 120, window_seconds: int = 60) -> None:
         self.max_requests = max_requests
@@ -124,15 +138,21 @@ def _load_hashed_api_keys() -> dict[str, str]:
 
 def _resolve_dataset_path(dataset_path: str | None) -> Path:
     if not dataset_path:
-        return _ALLOWED_DATASETS_DIR / "v1.json"
+        return _ALLOWED_DATASETS_DIRS[0] / "v1.json"
     candidate = Path(dataset_path).resolve()
-    try:
-        candidate.relative_to(_ALLOWED_DATASETS_DIR)
-    except ValueError as exc:
+    allowed = False
+    for base in _ALLOWED_DATASETS_DIRS:
+        try:
+            candidate.relative_to(base)
+            allowed = True
+            break
+        except ValueError:
+            continue
+    if not allowed:
         raise HTTPException(
             status_code=400,
-            detail="Dataset path must reside within evals/datasets/",
-        ) from exc
+            detail="Dataset path must reside within evals/datasets/ or samples/datasets/",
+        )
     if not candidate.exists():
         raise HTTPException(status_code=404, detail="Dataset file not found")
     return candidate
@@ -257,8 +277,15 @@ def create_app(
 
         return _dep
 
+    assets_dir = _FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
     @app.get("/", response_class=HTMLResponse)
     def serve_frontend() -> str:
+        dist_index = _FRONTEND_DIST / "index.html"
+        if dist_index.exists():
+            return dist_index.read_text(encoding="utf-8")
         index_file = _WEB_DIR / "index.html"
         if not index_file.exists():
             return "<h1>Guardrail UI not found</h1>"
@@ -450,12 +477,15 @@ def create_app(
     def list_datasets(
         role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
     ) -> dict[str, Any]:
-        files = sorted(_ALLOWED_DATASETS_DIR.glob("*.json"))
-        return {
-            "items": [
-                {"name": f.name, "path": f"evals/datasets/{f.name}"} for f in files
-            ]
-        }
+        items = []
+        for base, prefix in [
+            (_ALLOWED_DATASETS_DIRS[0], "evals/datasets"),
+            (_ALLOWED_DATASETS_DIRS[1], "samples/datasets"),
+        ]:
+            if base.exists():
+                for f in sorted(base.glob("*.json")):
+                    items.append({"name": f.name, "path": f"{prefix}/{f.name}"})
+        return {"items": items}
 
     @app.post("/api/evaluate")
     @app.post("/api/v1/evaluate")
@@ -608,6 +638,126 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=f"GitHub API error: {exc}") from exc
+
+    # --- Interactive Demo Mode (Isolated from Customer DB) ---
+    @app.get("/api/v1/demo/workspace")
+    def demo_workspace(
+        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+    ) -> dict[str, Any]:
+        repos = []
+        repo_dir = _SAMPLES_DIR / "repositories"
+        if repo_dir.exists():
+            for d in sorted(repo_dir.iterdir()):
+                if d.is_dir():
+                    files = [p.name for p in sorted(d.iterdir()) if p.is_file()]
+                    repos.append(
+                        {
+                            "name": f"acme/{d.name}",
+                            "folder": d.name,
+                            "default_branch": "main",
+                            "status": "demo",
+                            "files": files,
+                        }
+                    )
+
+        prs = []
+        pr_dir = _SAMPLES_DIR / "pull_requests"
+        if pr_dir.exists():
+            for d in sorted(pr_dir.iterdir()):
+                meta_file = d / "metadata.json"
+                diff_file = d / "diff.patch"
+                if d.is_dir() and meta_file.exists() and diff_file.exists():
+                    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                    meta["diff"] = diff_file.read_text(encoding="utf-8")
+                    prs.append(meta)
+
+        prov = ProviderConfig.from_env()
+        return {
+            "is_demo": True,
+            "ai_available": bool(prov.api_key),
+            "repositories": repos,
+            "pull_requests": prs,
+        }
+
+    @app.post("/api/v1/demo/analyze")
+    def demo_analyze(
+        req: DemoAnalyzeRequest,
+        role: str = Depends(require_role({"admin", "reviewer", "viewer"})),
+    ) -> dict[str, Any]:
+        diff_text = req.diff or ""
+        title = req.title
+        repo_name = "acme/demo-repo"
+        if req.pr_id:
+            pr_path = (_SAMPLES_DIR / "pull_requests" / req.pr_id).resolve()
+            try:
+                pr_path.relative_to((_SAMPLES_DIR / "pull_requests").resolve())
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid sample PR ID") from exc
+            diff_file = pr_path / "diff.patch"
+            meta_file = pr_path / "metadata.json"
+            if not diff_file.exists():
+                raise HTTPException(status_code=404, detail="Sample PR not found")
+            diff_text = diff_file.read_text(encoding="utf-8")
+            if meta_file.exists():
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                title = str(meta.get("title", title))
+                repo_name = str(meta.get("repository", repo_name))
+
+        if not diff_text.strip():
+            raise HTTPException(status_code=400, detail="Provide pr_id or non-empty diff")
+
+        prov = ProviderConfig.from_env()
+        service = ReviewService(config=GuardrailConfig(policy=_load_policy_config(db)))
+        outcome = service.review(
+            diff_text,
+            ReviewOptions(
+                title=title,
+                repo_name=repo_name,
+                use_ai=bool(prov.api_key) and not req.use_ai_mock,
+                use_ai_mock=req.use_ai_mock,
+                actor="demo-user",
+                persist=False,  # Isolated from real customer DB
+            ),
+        )
+        payload = outcome.to_dict()
+        payload["is_demo"] = True
+        payload["ai_available"] = bool(prov.api_key)
+        payload["diff_text"] = diff_text
+        return payload
+
+    # --- GitHub Webhook Receiver ---
+    @app.post("/api/v1/github/webhook")
+    async def github_webhook(
+        request: Request,
+        x_github_event: str = Header(default="ping"),
+        x_hub_signature_256: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        body = await request.body()
+        secret = os.environ.get("GITHUB_WEBHOOK_SECRET", "").strip()
+        if secret:
+            if not x_hub_signature_256 or not x_hub_signature_256.startswith("sha256="):
+                raise HTTPException(status_code=401, detail="Missing webhook signature")
+            expected = "sha256=" + hmac.new(
+                secret.encode("utf-8"), body, hashlib.sha256
+            ).hexdigest()
+            if not hmac.compare_digest(expected, x_hub_signature_256):
+                raise HTTPException(status_code=401, detail="Invalid webhook signature")
+
+        payload = json.loads(body.decode("utf-8") or "{}")
+        if x_github_event == "ping":
+            return {"status": "pong"}
+        if x_github_event == "pull_request":
+            action = str(payload.get("action", ""))
+            pr_num = payload.get("number")
+            repo = str(payload.get("repository", {}).get("full_name", ""))
+            db.record_audit(
+                actor="github-webhook",
+                action="webhook_received",
+                resource=f"{repo}#{pr_num}",
+                detail=f"action={action}",
+            )
+            return {"status": "accepted", "event": x_github_event, "action": action, "repo": repo, "pr_number": pr_num}
+        return {"status": "ignored", "event": x_github_event}
 
     return app
 
