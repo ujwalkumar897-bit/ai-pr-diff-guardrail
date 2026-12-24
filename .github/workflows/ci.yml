@@ -6,15 +6,26 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
-  test-and-eval:
+  quality-and-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Run unit & integration tests
-        run: python -m unittest discover -s tests -v
-      - name: Run evaluation suite
+      - name: Install dependencies
+        run: pip install -r requirements.txt ruff mypy
+      - name: Lint with ruff
+        run: ruff check guardrail tests
+      - name: Type check with mypy
+        run: mypy guardrail
+      - name: Run unit, integration, and security tests
+        run: python -m pytest -v
+      - name: Run evaluation regression benchmark
         run: python -m guardrail eval --dataset evals/datasets/v1.json
+      - name: Build Docker image
+        run: docker build -t ai-pr-diff-guardrail:ci .

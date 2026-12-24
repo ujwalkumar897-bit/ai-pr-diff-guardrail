@@ -1,7 +1,7 @@
-"""Evaluation metrics calculation (Precision, Recall, FPR, Severity & Evidence Accuracy)."""
+"""Evaluation metrics calculation (Precision, Recall, F1, FPR, FNR, Localization, Per-Rule/Category)."""
 
-from dataclasses import dataclass
-from typing import List, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Tuple
 
 from guardrail.evaluation.dataset import ExpectedFinding
 from guardrail.models import Finding
@@ -17,8 +17,12 @@ class EvalMetrics:
     recall: float
     f1: float
     false_positive_rate: float
+    false_negative_rate: float
     severity_accuracy: float
     evidence_accuracy: float
+    localization_accuracy: float
+    per_category: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    per_rule: Dict[str, Dict[str, int]] = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -30,17 +34,21 @@ class EvalMetrics:
             "recall": round(self.recall, 4),
             "f1": round(self.f1, 4),
             "false_positive_rate": round(self.false_positive_rate, 4),
+            "false_negative_rate": round(self.false_negative_rate, 4),
             "severity_accuracy": round(self.severity_accuracy, 4),
             "evidence_accuracy": round(self.evidence_accuracy, 4),
+            "localization_accuracy": round(self.localization_accuracy, 4),
+            "per_category": self.per_category,
+            "per_rule": self.per_rule,
         }
 
 
 def compute_metrics(
-    case_results: List[Tuple[List[ExpectedFinding], List[Finding], bool]]
+    case_results: List[Tuple[str, List[ExpectedFinding], List[Finding], bool]]
 ) -> EvalMetrics:
-    """Compute aggregate evaluation metrics across all dataset cases.
+    """Compute aggregate and segmented evaluation metrics across all dataset cases.
 
-    Each tuple is (expected_findings, actual_findings, is_safe_case).
+    Each tuple is (category, expected_findings, actual_findings, is_safe_case).
     """
     tp = 0
     fp = 0
@@ -49,8 +57,17 @@ def compute_metrics(
     safe_cases_flagged = 0
     severity_matches = 0
     evidence_matches = 0
+    localization_matches = 0
+    per_cat: Dict[str, Dict[str, int]] = {}
+    per_rule: Dict[str, Dict[str, int]] = {}
 
-    for expected, actual, is_safe in case_results:
+    def _rule_bucket(rule: str) -> Dict[str, int]:
+        return per_rule.setdefault(rule, {"tp": 0, "fp": 0, "fn": 0})
+
+    for category, expected, actual, is_safe in case_results:
+        cat_bucket = per_cat.setdefault(category, {"cases": 0, "tp": 0, "fp": 0, "fn": 0})
+        cat_bucket["cases"] += 1
+
         if is_safe:
             safe_cases += 1
             if actual:
@@ -68,22 +85,34 @@ def compute_metrics(
             if match_idx is not None:
                 matched_actual_indices.add(match_idx)
                 tp += 1
+                cat_bucket["tp"] += 1
+                _rule_bucket(exp.rule)["tp"] += 1
                 act = actual[match_idx]
                 if act.severity == exp.severity:
                     severity_matches += 1
-                if exp.line is None or act.line == exp.line:
+                if act.evidence:
                     evidence_matches += 1
+                if (not exp.file or act.file == exp.file) and (exp.line is None or act.line == exp.line):
+                    localization_matches += 1
             else:
                 fn += 1
+                cat_bucket["fn"] += 1
+                _rule_bucket(exp.rule)["fn"] += 1
 
-        fp += len(actual) - len(matched_actual_indices)
+        for idx, act in enumerate(actual):
+            if idx not in matched_actual_indices:
+                fp += 1
+                cat_bucket["fp"] += 1
+                _rule_bucket(act.rule)["fp"] += 1
 
     precision = tp / (tp + fp) if (tp + fp) > 0 else 1.0
     recall = tp / (tp + fn) if (tp + fn) > 0 else 1.0
     f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
     fpr = safe_cases_flagged / safe_cases if safe_cases > 0 else 0.0
+    fnr = fn / (tp + fn) if (tp + fn) > 0 else 0.0
     sev_acc = severity_matches / tp if tp > 0 else 1.0
     ev_acc = evidence_matches / tp if tp > 0 else 1.0
+    loc_acc = localization_matches / tp if tp > 0 else 1.0
 
     return EvalMetrics(
         total_cases=len(case_results),
@@ -94,6 +123,10 @@ def compute_metrics(
         recall=recall,
         f1=f1,
         false_positive_rate=fpr,
+        false_negative_rate=fnr,
         severity_accuracy=sev_acc,
         evidence_accuracy=ev_acc,
+        localization_accuracy=loc_acc,
+        per_category=per_cat,
+        per_rule=per_rule,
     )

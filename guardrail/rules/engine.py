@@ -1,36 +1,73 @@
-"""Deterministic rule-based diff analysis engine."""
+"""Deterministic rule-based diff analysis engine with CWE/OWASP mapping and language awareness."""
 
 import fnmatch
 import re
-from dataclasses import dataclass
-from typing import List, Optional, Pattern
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, List, Optional, Pattern, Set, Tuple
 
 from guardrail.diff.parser import parse_unified_diff
-from guardrail.models import AnalysisResult, FileDiff, Finding, RiskLevel, Severity
-from guardrail.rules.config import GuardrailConfig
+from guardrail.models import (
+    AnalysisResult,
+    DetectionSource,
+    FileDiff,
+    Finding,
+    RiskLevel,
+    Severity,
+    ValidationStatus,
+)
+from guardrail.rules.config import GuardrailConfig, SuppressionRule
+
+_EXT_TO_LANG: Dict[str, str] = {
+    ".py": "python",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".go": "go",
+    ".java": "java",
+    ".rb": "ruby",
+    ".php": "php",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+    ".json": "json",
+    ".toml": "toml",
+}
 
 
 @dataclass
-class _CompiledRule:
+class RuleDefinition:
+    """Compiled deterministic rule with security metadata."""
+
     rule_id: str
     pattern: Pattern[str]
     severity: str
     message: str
     suggestion: str
+    cwe: Optional[str] = None
+    owasp: Optional[str] = None
+    confidence: float = 0.85
+    languages: List[str] = field(default_factory=list)
+    validation_status: str = ValidationStatus.POTENTIAL.value
 
 
-_BUILTIN_RULES: List[_CompiledRule] = [
-    _CompiledRule(
+BUILTIN_RULES: List[RuleDefinition] = [
+    RuleDefinition(
         rule_id="possible-secret",
         pattern=re.compile(
-            r"(?i)(api[_-]?key|secret|password|passwd|token|private[_-]?key|aws_secret_access_key)"
+            r"(?i)(api[_-]?key|secret[_-]?key|secret|password|passwd|access[_-]?token|auth[_-]?token|private[_-]?key|aws_secret_access_key)"
             r"\s*[:=]\s*['\"][^'\"]{6,}['\"]"
         ),
         severity=Severity.HIGH.value,
         message="Possible hardcoded credential or secret in diff",
-        suggestion="Move secrets to environment variables or a secret manager.",
+        suggestion="Move secrets to environment variables or a dedicated secret manager.",
+        cwe="CWE-798",
+        owasp="A07:2021-Identification and Authentication Failures",
+        confidence=0.82,
+        validation_status=ValidationStatus.POTENTIAL.value,
     ),
-    _CompiledRule(
+    RuleDefinition(
         rule_id="tls-verification-disabled",
         pattern=re.compile(
             r"(?i)(verify\s*=\s*False|ssl\._create_unverified_context|"
@@ -39,31 +76,139 @@ _BUILTIN_RULES: List[_CompiledRule] = [
         severity=Severity.HIGH.value,
         message="TLS/SSL certificate verification appears to be disabled",
         suggestion="Enable TLS certificate verification in production code.",
+        cwe="CWE-295",
+        owasp="A02:2021-Cryptographic Failures",
+        confidence=0.95,
+        validation_status=ValidationStatus.VALIDATED.value,
     ),
-    _CompiledRule(
+    RuleDefinition(
         rule_id="sql-injection-risk",
         pattern=re.compile(
-            r"(?i)(execute|cursor\.execute|query)\s*\(\s*(f['\"]|['\"].*%s.*['\"]\s*%|['\"].*\+)"
+            r"(?i)(execute|cursor\.execute|query|raw)\s*\(\s*(f['\"]|['\"].*%s.*['\"]\s*%|['\"].*\+)"
         ),
         severity=Severity.HIGH.value,
         message="Potential SQL injection via dynamic string formatting",
-        suggestion="Use parameterized queries instead of string interpolation.",
+        suggestion="Use parameterized queries or prepared statements instead of string interpolation.",
+        cwe="CWE-89",
+        owasp="A03:2021-Injection",
+        confidence=0.88,
+        validation_status=ValidationStatus.POTENTIAL.value,
     ),
-    _CompiledRule(
+    RuleDefinition(
+        rule_id="command-injection-risk",
+        pattern=re.compile(
+            r"(?i)(subprocess\.(run|Popen|call|check_output)\s*\([^)]*f['\"]|os\.system\s*\(\s*f['\"]|os\.popen\s*\()"
+        ),
+        severity=Severity.CRITICAL.value,
+        message="Potential OS command injection using formatted or untrusted command strings",
+        suggestion="Pass command arguments as a list with shell=False and validate inputs.",
+        cwe="CWE-78",
+        owasp="A03:2021-Injection",
+        confidence=0.90,
+        validation_status=ValidationStatus.POTENTIAL.value,
+    ),
+    RuleDefinition(
         rule_id="dangerous-exec",
         pattern=re.compile(
             r"(?i)(\beval\s*\(|\bexec\s*\(|subprocess\.[a-zA-Z_]+\([^)]*shell\s*=\s*True|os\.system\s*\()"
         ),
         severity=Severity.HIGH.value,
         message="Potentially dangerous dynamic code or shell execution",
-        suggestion="Avoid eval/exec/shell=True; use safe alternatives or argument lists.",
+        suggestion="Avoid eval/exec/shell=True; use safe parsers or argument arrays.",
+        cwe="CWE-94",
+        owasp="A03:2021-Injection",
+        confidence=0.88,
+        validation_status=ValidationStatus.POTENTIAL.value,
     ),
-    _CompiledRule(
+    RuleDefinition(
+        rule_id="path-traversal-risk",
+        pattern=re.compile(
+            r"(?i)(open|os\.path\.join|Path|send_file)\s*\([^)]*(\.\./|request\.(args|form|json|params)|user_input)"
+        ),
+        severity=Severity.HIGH.value,
+        message="Potential path traversal via unvalidated file path or '..' sequence",
+        suggestion="Resolve paths with Path.resolve() and verify they remain inside the intended base directory.",
+        cwe="CWE-22",
+        owasp="A01:2021-Broken Access Control",
+        confidence=0.78,
+        validation_status=ValidationStatus.POTENTIAL.value,
+    ),
+    RuleDefinition(
+        rule_id="unsafe-deserialization",
+        pattern=re.compile(
+            r"(?i)(pickle\.loads?\s*\(|yaml\.load\s*\((?![^)]*Loader\s*=\s*yaml\.SafeLoader)|marshal\.loads?\s*\()"
+        ),
+        severity=Severity.HIGH.value,
+        message="Unsafe deserialization of potentially untrusted data",
+        suggestion="Use json.loads() or yaml.safe_load() instead of pickle/unsafe yaml.load.",
+        cwe="CWE-502",
+        owasp="A08:2021-Software and Data Integrity Failures",
+        confidence=0.92,
+        languages=["python"],
+        validation_status=ValidationStatus.VALIDATED.value,
+    ),
+    RuleDefinition(
+        rule_id="insecure-crypto",
+        pattern=re.compile(
+            r"(?i)(hashlib\.(md5|sha1)\s*\(|DES\.new\s*\(|ARC4\.new\s*\(|random\.(random|randint)\s*\(.*token|jwt\.decode\([^)]*verify_signature['\"]?\s*:\s*False)"
+        ),
+        severity=Severity.MEDIUM.value,
+        message="Insecure cryptographic algorithm, weak PRNG, or disabled JWT signature verification",
+        suggestion="Use SHA-256+, AES-GCM, secrets module for tokens, and verify JWT signatures.",
+        cwe="CWE-327",
+        owasp="A02:2021-Cryptographic Failures",
+        confidence=0.85,
+        validation_status=ValidationStatus.POTENTIAL.value,
+    ),
+    RuleDefinition(
+        rule_id="weak-auth-check",
+        pattern=re.compile(
+            r"(?i)(if\s+True\s*:\s*#\s*(bypass|auth|admin)|allow_all\s*=\s*True|auth_required\s*=\s*False|skip_auth\s*=\s*True)"
+        ),
+        severity=Severity.HIGH.value,
+        message="Authentication or authorization check appears bypassed or disabled",
+        suggestion="Remove auth bypass flags and enforce explicit authorization checks.",
+        cwe="CWE-287",
+        owasp="A07:2021-Identification and Authentication Failures",
+        confidence=0.86,
+        validation_status=ValidationStatus.POTENTIAL.value,
+    ),
+    RuleDefinition(
+        rule_id="sensitive-info-exposure",
+        pattern=re.compile(
+            r"(?i)(DEBUG\s*=\s*True|print\s*\([^)]*(password|secret|token|api_key)|logger\.(info|debug)\([^)]*(password|secret|token))"
+        ),
+        severity=Severity.MEDIUM.value,
+        message="Potential exposure of sensitive information via debug mode or logging",
+        suggestion="Disable DEBUG in production and redact secrets before logging.",
+        cwe="CWE-200",
+        owasp="A01:2021-Broken Access Control",
+        confidence=0.80,
+        validation_status=ValidationStatus.POTENTIAL.value,
+    ),
+    RuleDefinition(
+        rule_id="insecure-dependency-or-config",
+        pattern=re.compile(
+            r"(?i)(privileged\s*:\s*true|--allow-root|0\.0\.0\.0/0|chmod\s+777)"
+        ),
+        severity=Severity.MEDIUM.value,
+        message="Overly permissive infrastructure, container, or network configuration",
+        suggestion="Apply least-privilege permissions and restrict network CIDR ranges.",
+        cwe="CWE-732",
+        owasp="A05:2021-Security Misconfiguration",
+        confidence=0.84,
+        validation_status=ValidationStatus.POTENTIAL.value,
+    ),
+    RuleDefinition(
         rule_id="unfinished-change",
         pattern=re.compile(r"\b(TODO|FIXME|XXX|HACK)\b"),
         severity=Severity.LOW.value,
         message="Unfinished change marker (TODO/FIXME) introduced",
-        suggestion="Resolve the TODO/FIXME or link it to a tracked issue.",
+        suggestion="Resolve the TODO/FIXME or link it to a tracked issue before merge.",
+        cwe=None,
+        owasp=None,
+        confidence=0.95,
+        validation_status=ValidationStatus.VALIDATED.value,
     ),
 ]
 
@@ -71,22 +216,61 @@ _AUTH_PATH_RE = re.compile(r"(?i)(auth|permission|rbac|acl|security|login|sessio
 _TEST_PATH_RE = re.compile(r"(?i)(test_|_test\.|\.test\.|\.spec\.|tests/)")
 
 
+def _detect_language(file_path: str) -> str:
+    return _EXT_TO_LANG.get(Path(file_path).suffix.lower(), "unknown")
+
+
+def _is_suppression_active(sup: SuppressionRule, rule_id: str, file_path: str) -> bool:
+    if sup.rule_id != rule_id:
+        return False
+    if not fnmatch.fnmatch(file_path, sup.file_pattern):
+        return False
+    if sup.expires_at:
+        try:
+            exp = datetime.fromisoformat(sup.expires_at).date()
+            if exp < datetime.now(timezone.utc).date():
+                return False
+        except ValueError:
+            return False
+    return True
+
+
 class RuleEngine:
     """Evaluates unified diffs against deterministic security and quality rules."""
 
     def __init__(self, config: Optional[GuardrailConfig] = None) -> None:
         self.config = config or GuardrailConfig()
-        self._rules = list(_BUILTIN_RULES)
+        self._rules = list(BUILTIN_RULES)
         for custom in self.config.custom_rules:
             self._rules.append(
-                _CompiledRule(
+                RuleDefinition(
                     rule_id=custom.id,
                     pattern=re.compile(custom.pattern),
                     severity=custom.severity,
                     message=custom.message,
                     suggestion=custom.suggestion,
+                    cwe=custom.cwe,
+                    owasp=custom.owasp,
+                    confidence=custom.confidence,
+                    languages=custom.languages,
+                    validation_status=ValidationStatus.POTENTIAL.value,
                 )
             )
+
+    def list_rules(self) -> List[Dict[str, object]]:
+        """Return metadata for all configured rules."""
+        return [
+            {
+                "id": r.rule_id,
+                "severity": self._effective_severity(r.rule_id, r.severity),
+                "cwe": r.cwe,
+                "owasp": r.owasp,
+                "languages": r.languages or ["all"],
+                "enabled": r.rule_id not in self.config.disabled_rules,
+                "message": r.message,
+            }
+            for r in self._rules
+        ]
 
     def _is_ignored(self, file_path: str) -> bool:
         return any(fnmatch.fnmatch(file_path, pat) for pat in self.config.ignore_paths)
@@ -94,8 +278,16 @@ class RuleEngine:
     def _effective_severity(self, rule_id: str, default_severity: str) -> str:
         return self.config.severity_overrides.get(rule_id, default_severity)
 
+    def _matching_suppression(self, rule_id: str, file_path: str) -> Optional[SuppressionRule]:
+        for sup in self.config.suppressions:
+            if _is_suppression_active(sup, rule_id, file_path):
+                return sup
+        return None
+
     def analyze_files(self, file_diffs: List[FileDiff]) -> AnalysisResult:
         findings: List[Finding] = []
+        suppressed: List[Finding] = []
+        seen_keys: Set[Tuple[str, str, Optional[int]]] = set()
         total_added = 0
         total_removed = 0
         active_files = 0
@@ -108,24 +300,45 @@ class RuleEngine:
             active_files += 1
             total_added += len(fd.added_lines)
             total_removed += len(fd.removed_lines)
+            lang = _detect_language(fd.path)
 
             for line in fd.added_lines:
                 for rule in self._rules:
                     if rule.rule_id in self.config.disabled_rules:
                         continue
-                    if rule.pattern.search(line.content):
-                        findings.append(
-                            Finding(
-                                rule=rule.rule_id,
-                                severity=self._effective_severity(rule.rule_id, rule.severity),
-                                message=rule.message,
-                                file=fd.path,
-                                line=line.line_number,
-                                source="deterministic",
-                                evidence=line.content.strip()[:160],
-                                suggestion=rule.suggestion,
-                            )
-                        )
+                    if rule.languages and lang not in rule.languages:
+                        continue
+                    if not rule.pattern.search(line.content):
+                        continue
+
+                    dedup_key = (rule.rule_id, fd.path, line.line_number)
+                    if dedup_key in seen_keys:
+                        continue
+                    seen_keys.add(dedup_key)
+
+                    finding = Finding(
+                        rule=rule.rule_id,
+                        severity=self._effective_severity(rule.rule_id, rule.severity),
+                        confidence=rule.confidence,
+                        cwe=rule.cwe,
+                        owasp=rule.owasp,
+                        message=rule.message,
+                        explanation=f"{rule.message} detected in `{fd.path}` at line {line.line_number}.",
+                        remediation=rule.suggestion,
+                        file=fd.path,
+                        line=line.line_number,
+                        source=DetectionSource.DETERMINISTIC.value,
+                        evidence=line.content.strip()[:200],
+                        validation_status=rule.validation_status,
+                    )
+
+                    sup = self._matching_suppression(rule.rule_id, fd.path)
+                    if sup:
+                        finding.validation_status = ValidationStatus.SUPPRESSED.value
+                        finding.rejection_reason = f"Suppressed: {sup.justification}"
+                        suppressed.append(finding)
+                    else:
+                        findings.append(finding)
 
             if (
                 "security-change-without-test-hint" not in self.config.disabled_rules
@@ -134,32 +347,43 @@ class RuleEngine:
                 and fd.added_lines
                 and not has_test_changes
             ):
-                findings.append(
-                    Finding(
-                        rule="security-change-without-test-hint",
-                        severity=self._effective_severity(
-                            "security-change-without-test-hint", Severity.MEDIUM.value
-                        ),
-                        message="Security/authorization-related file modified without test changes in diff",
-                        file=fd.path,
-                        line=fd.added_lines[0].line_number,
-                        source="deterministic",
-                        evidence=fd.path,
-                        suggestion="Add or update unit/integration tests covering this security change.",
-                    )
+                finding = Finding(
+                    rule="security-change-without-test-hint",
+                    severity=self._effective_severity(
+                        "security-change-without-test-hint", Severity.MEDIUM.value
+                    ),
+                    confidence=0.80,
+                    cwe="CWE-693",
+                    owasp="A04:2021-Insecure Design",
+                    message="Security/authorization-related file modified without test changes in diff",
+                    explanation=f"Security-sensitive file `{fd.path}` was modified with no corresponding test file updates.",
+                    remediation="Add or update unit/integration tests covering this security change.",
+                    file=fd.path,
+                    line=fd.added_lines[0].line_number,
+                    source=DetectionSource.DETERMINISTIC.value,
+                    evidence=fd.path,
+                    validation_status=ValidationStatus.POTENTIAL.value,
                 )
+                sup = self._matching_suppression("security-change-without-test-hint", fd.path)
+                if sup:
+                    finding.validation_status = ValidationStatus.SUPPRESSED.value
+                    finding.rejection_reason = f"Suppressed: {sup.justification}"
+                    suppressed.append(finding)
+                else:
+                    findings.append(finding)
 
-        risk = _compute_risk(findings)
+        risk = compute_risk(findings)
         return AnalysisResult(
             risk=risk,
             files_changed=active_files,
             lines_added=total_added,
             lines_removed=total_removed,
             findings=findings,
+            suppressed_findings=suppressed,
         )
 
 
-def _compute_risk(findings: List[Finding]) -> str:
+def compute_risk(findings: List[Finding]) -> str:
     severities = {f.severity for f in findings}
     if Severity.CRITICAL.value in severities:
         return RiskLevel.CRITICAL.value

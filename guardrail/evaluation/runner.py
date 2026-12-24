@@ -25,6 +25,8 @@ class CaseOutcome:
 class EvalReport:
     dataset_version: str
     guardrail_version: str
+    model_name: str
+    prompt_version: str
     timestamp: str
     metrics: EvalMetrics
     cases: List[CaseOutcome] = field(default_factory=list)
@@ -33,6 +35,8 @@ class EvalReport:
         return {
             "dataset_version": self.dataset_version,
             "guardrail_version": self.guardrail_version,
+            "model_name": self.model_name,
+            "prompt_version": self.prompt_version,
             "timestamp": self.timestamp,
             "metrics": self.metrics.to_dict(),
             "cases": [
@@ -49,16 +53,19 @@ class EvalReport:
 
 
 def run_evaluation(
-    dataset: EvalDataset, config: Optional[GuardrailConfig] = None
+    dataset: EvalDataset,
+    config: Optional[GuardrailConfig] = None,
+    model_name: str = "deterministic-rules",
+    prompt_version: str = "none",
 ) -> EvalReport:
-    """Run the deterministic guardrail engine against an evaluation dataset."""
-    case_results: List[Tuple[List[ExpectedFinding], List[Finding], bool]] = []
+    """Run the guardrail engine against an evaluation dataset."""
+    case_results: List[Tuple[str, List[ExpectedFinding], List[Finding], bool]] = []
     outcomes: List[CaseOutcome] = []
 
     for case in dataset.cases:
         result = analyze_diff(case.diff, config=config)
         is_safe = case.category == "safe" or len(case.expected_findings) == 0
-        case_results.append((case.expected_findings, result.findings, is_safe))
+        case_results.append((case.category, case.expected_findings, result.findings, is_safe))
 
         expected_rules = sorted(e.rule for e in case.expected_findings)
         actual_rules = sorted(f.rule for f in result.findings)
@@ -76,6 +83,8 @@ def run_evaluation(
     return EvalReport(
         dataset_version=dataset.version,
         guardrail_version=__version__,
+        model_name=model_name,
+        prompt_version=prompt_version,
         timestamp=datetime.now(timezone.utc).isoformat(),
         metrics=metrics,
         cases=outcomes,

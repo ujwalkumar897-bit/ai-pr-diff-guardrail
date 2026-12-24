@@ -1,0 +1,15 @@
+services:
+  guardrail:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env.example
+    volumes:
+      - guardrail_data:/app/data
+    environment:
+      - GUARDRAIL_LOG_FORMAT=json
+    restart: unless-stopped
+
+volumes:
+  guardrail_data:

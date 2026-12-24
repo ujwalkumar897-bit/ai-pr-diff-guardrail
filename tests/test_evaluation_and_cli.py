@@ -14,10 +14,11 @@ class TestEvaluationAndCLI(unittest.TestCase):
     def test_evaluation_runner_v1_dataset(self) -> None:
         dataset = load_dataset("evals/datasets/v1.json")
         report = run_evaluation(dataset)
-        self.assertEqual(report.metrics.total_cases, 6)
+        self.assertEqual(report.metrics.total_cases, 8)
         self.assertEqual(report.metrics.precision, 1.0)
         self.assertEqual(report.metrics.recall, 1.0)
         self.assertEqual(report.metrics.false_positive_rate, 0.0)
+        self.assertEqual(report.metrics.localization_accuracy, 1.0)
 
     def test_cli_analyze_json_output(self) -> None:
         buf = StringIO()
